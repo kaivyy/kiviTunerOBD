@@ -489,18 +489,24 @@ fun SessionPlaybackScreen(
 
     val registryRevision = PidCatalog.registryRevision()
     val series = remember(frameIndex, frames, chartPids, unitPreferences, registryRevision) {
-        val windowStart = (frameIndex - 89).coerceAtLeast(0)
+        val windowStart = (frameIndex - 1_199).coerceAtLeast(0)
         val slice = if (frames.isEmpty()) emptyList() else frames.subList(windowStart, frameIndex + 1)
         chartPids.mapIndexed { idx, pid ->
             val def = PidCatalog.find(pid)
             val fallbackUnit = def?.let {
                 it.customUnitLabel ?: UnitConverter.convert(0.0, it.unitKind, unitPreferences).second
             } ?: ""
-            val seriesValues = slice.mapNotNull { frame ->
-                val raw = frame.valuesByPid[pid] ?: return@mapNotNull null
+            val seriesValues = ArrayList<Float>(slice.size)
+            val seriesTimestamps = ArrayList<Long>(slice.size)
+            for (frame in slice) {
+                val raw = frame.valuesByPid[pid] ?: continue
                 val converted = if (def != null) UnitConverter.convert(raw, def.unitKind, unitPreferences).first else raw
-                converted.toFloat()
+                seriesValues.add(converted.toFloat())
+                seriesTimestamps.add(frame.elapsedMs)
             }
+            val (minSpan, floorMin) = def?.let {
+                UnitConverter.chartScaleHints(it.unitKind, unitPreferences, it.minValue)
+            } ?: (0f to null)
             val latestRaw = currentFrame?.valuesByPid?.get(pid)
             val currentText = if (latestRaw != null) {
                 if (def != null) {
@@ -517,7 +523,11 @@ fun SessionPlaybackScreen(
                 unit = fallbackUnit,
                 currentText = currentText,
                 values = seriesValues,
-                color = chartColors[idx % chartColors.size]
+                color = chartColors[idx % chartColors.size],
+                decimals = def?.decimals ?: 1,
+                timestampsMs = seriesTimestamps,
+                minSpan = minSpan,
+                floorMin = floorMin
             )
         }
     }

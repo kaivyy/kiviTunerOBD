@@ -21,12 +21,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class PollingScope {
     PAUSED,
@@ -731,25 +733,16 @@ class LivePollingEngine(
             }
         } finally {
             if (changedHeader) {
-                restoreDefaultHeader()
-            }
-        }
-    }
-
-    private suspend fun restoreDefaultHeader() {
-        val defaults = vehicleProfile.defaultElmInitCommands()
-        val hasCustomHeader = defaults.any { it.startsWith("ATSH") || it.startsWith("ATCP") }
-        if (hasCustomHeader) {
-            for (cmd in defaults) {
-                if (cmd.startsWith("ATSH") || cmd.startsWith("ATCP")) {
-                    session.executeRaw(cmd, timeoutMs = pollTimeoutMs)
+                withContext(NonCancellable) {
+                    restoreDefaultElmHeader(
+                        session = session,
+                        protocolFamily = protocol.family,
+                        vehicleProfile = vehicleProfile,
+                        customInitCommands = customInitCommands,
+                        timeoutMs = pollTimeoutMs
+                    )
                 }
             }
-        } else if (protocol.family == ProtocolFamily.CAN_29BIT) {
-            session.executeRaw("ATCP18", timeoutMs = pollTimeoutMs)
-            session.executeRaw("ATSHDB33F1", timeoutMs = pollTimeoutMs)
-        } else if (protocol.family == ProtocolFamily.CAN_11BIT) {
-            session.executeRaw("ATSH7DF", timeoutMs = pollTimeoutMs)
         }
     }
 

@@ -64,11 +64,13 @@ import com.kaivylabs.kivitunerobd.features.diagnostics.FreezeFrameScreen
 import com.kaivylabs.kivitunerobd.features.diagnostics.Mode05Screen
 import com.kaivylabs.kivitunerobd.features.diagnostics.Mode06Screen
 import com.kaivylabs.kivitunerobd.features.diagnostics.ReadinessScreen
+import com.kaivylabs.kivitunerobd.features.diagnostics.TcmScanScreen
 import com.kaivylabs.kivitunerobd.features.history.ScanHistoryScreen
 import com.kaivylabs.kivitunerobd.features.history.SessionPlaybackScreen
 import com.kaivylabs.kivitunerobd.features.history.StorageManagementScreen
 import com.kaivylabs.kivitunerobd.features.live_data.LiveDataScreen
 import com.kaivylabs.kivitunerobd.features.live_data.LiveDataViewMode
+import com.kaivylabs.kivitunerobd.features.settings.AppUpdateScreen
 import com.kaivylabs.kivitunerobd.features.settings.BleAdapterScreen
 import com.kaivylabs.kivitunerobd.features.settings.BluetoothClassicScreen
 import com.kaivylabs.kivitunerobd.features.settings.ConnectionDiagnosticsScreen
@@ -120,6 +122,7 @@ fun KiviTunerObdRoot(
     val activeCustomProfile = customProfiles.firstOrNull { it.id == activeCustomProfileId }
     val usbOtgSettings by container.usbOtgSettings.collectAsStateWithLifecycle()
     val wifiEndpointSettings by container.wifiEndpointSettings.collectAsStateWithLifecycle()
+    val updateState by container.updateState.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val preferredProtocol = remember(userPreferences.preferredProtocolCode) {
@@ -257,6 +260,7 @@ fun KiviTunerObdRoot(
                                 container.runClearDtcs()
                                 openSubroute(AppRoutes.DIAGNOSTICS_DTC)
                             },
+                            onOpenTcmScan = { openSubroute(AppRoutes.DIAGNOSTICS_TCM) },
                             onOpenFreezeFrame = { openSubroute(AppRoutes.DIAGNOSTICS_FREEZE_FRAME) },
                             onOpenReadiness = { openSubroute(AppRoutes.DIAGNOSTICS_READINESS) },
                             onOpenMode06 = { openSubroute(AppRoutes.DIAGNOSTICS_MODE06) },
@@ -373,6 +377,7 @@ fun KiviTunerObdRoot(
                             customProfileCount = customProfiles.size,
                             usbOtgSettings = usbOtgSettings,
                             wifiEndpointSettings = wifiEndpointSettings,
+                            updateState = updateState,
                             onSelectLanguage = { container.setAppLanguage(it) },
                             onOpenSubroute = ::openSubroute
                         )
@@ -403,6 +408,16 @@ fun KiviTunerObdRoot(
                         onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
                         onBack = { popSubroute(AppRoutes.DIAGNOSTICS_DTC) },
                         activeProfile = activeProfile
+                    )
+                }
+                composable(AppRoutes.DIAGNOSTICS_TCM) {
+                    TcmScanScreen(
+                        connectionState = connectionState,
+                        diagnosticSnapshot = diagnosticSnapshot,
+                        onScanTcm = { container.runTcmScan() },
+                        onDismissError = { container.clearDiagnosticError() },
+                        onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
+                        onBack = { popSubroute(AppRoutes.DIAGNOSTICS_TCM) }
                     )
                 }
                 composable(AppRoutes.DIAGNOSTICS_FREEZE_FRAME) {
@@ -695,6 +710,20 @@ fun KiviTunerObdRoot(
                             onBack = { popSubroute(AppRoutes.SETTINGS_HOW_TO_USE) }
                         )
                     }
+                    composable(AppRoutes.SETTINGS_UPDATE) {
+                        AppUpdateScreen(
+                            updateState = updateState,
+                            onCheckNow = { container.checkForUpdates(manual = true) },
+                            onToggleAutoCheck = { container.setAutoUpdateCheckEnabled(it) },
+                            onDownloadUpdate = { container.downloadAvailableUpdate() },
+                            onCancelDownload = { container.cancelUpdateDownload() },
+                            onSkipRelease = { container.skipAvailableUpdate() },
+                            onRefreshInstallPermission = { container.refreshUpdateInstallPermission() },
+                            onReportInstallLaunchFailure = { container.reportUpdateInstallLaunchFailure(it) },
+                            onClearCache = { container.clearCachedUpdate() },
+                            onBack = { popSubroute(AppRoutes.SETTINGS_UPDATE) }
+                        )
+                    }
                     composable(
                         route = AppRoutes.SETTINGS_INFO_PATTERN,
                         arguments = listOf(navArgument("section") { type = NavType.StringType })
@@ -713,6 +742,7 @@ fun KiviTunerObdRoot(
                 widthTier = widthTier,
                 onSelect = ::navigateToTab,
                 backdropLayer = if (useHardwareBackdrop) bottomBackdropLayer else null,
+                hasSettingsBadge = updateState.hasPendingBanner,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }

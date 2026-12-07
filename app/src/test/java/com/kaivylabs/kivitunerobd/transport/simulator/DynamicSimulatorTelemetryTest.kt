@@ -175,4 +175,60 @@ class DynamicSimulatorTelemetryTest {
         assertTrue("Expected accel speed ($accelSpeed) > 25 km/h", accelSpeed > 25.0)
         assertTrue("Expected accel MAF ($accelMaf) > idle MAF ($idleMaf)", accelMaf > idleMaf + 5.0)
     }
+
+    @Test
+    fun `dynamic simulator drive cycle transitions continuously without step cliffs across full loop`() = runBlocking {
+        var fakeClockMs = 1_000L
+        val transport = SimulatedElmTransport(
+            profile = SimulatorProfile.CAN11_DUAL_ECU,
+            dynamicTelemetry = true,
+            clockMs = { fakeClockMs }
+        )
+        transport.open()
+        val session = Elm327Session(transport, clockMs = { fakeClockMs })
+        val initRes = Elm327Initializer(
+            session = session,
+            config = ElmInitConfig(postResetDelayMs = 0L)
+        ).initialize("Dynamic Sim Continuity")
+        assertTrue(initRes is ObdOutcome.Success)
+
+        val pids = listOf(0x04, 0x0C, 0x11, 0x42)
+        val rpms = mutableListOf<Double>()
+        val loads = mutableListOf<Double>()
+        val tpsList = mutableListOf<Double>()
+        val volts = mutableListOf<Double>()
+
+        // Sample every 200ms across full 28s cycle + wrap-around back past t=0
+        for (step in 0..145) {
+            val raw = (session.executeRaw("01040C1142") as ObdOutcome.Success).value
+            val msgs = IsoTpReassembler.parseAndReassemble(
+                ElmResponseNormalizer.normalizeLines(raw, "01040C1142"),
+                ProtocolFamily.CAN_11BIT
+            )
+            val readings = PidCatalog.decodeMultiPidMode01(pids, msgs, fakeClockMs)
+                .associateBy { it.pid }
+            loads += readings.getValue(0x04).value
+            rpms += readings.getValue(0x0C).value
+            tpsList += readings.getValue(0x11).value
+            volts += readings.getValue(0x42).value
+            fakeClockMs += 200L
+        }
+        transport.close()
+
+        var maxRpmStep = 0.0
+        var maxLoadStep = 0.0
+        var maxTpsStep = 0.0
+        var maxVoltStep = 0.0
+        for (i in 1 until rpms.size) {
+            maxRpmStep = maxOf(maxRpmStep, kotlin.math.abs(rpms[i] - rpms[i - 1]))
+            maxLoadStep = maxOf(maxLoadStep, kotlin.math.abs(loads[i] - loads[i - 1]))
+            maxTpsStep = maxOf(maxTpsStep, kotlin.math.abs(tpsList[i] - tpsList[i - 1]))
+            maxVoltStep = maxOf(maxVoltStep, kotlin.math.abs(volts[i] - volts[i - 1]))
+        }
+
+        assertTrue("Expected smooth RPM step <= 350 / 200ms, got $maxRpmStep", maxRpmStep <= 350.0)
+        assertTrue("Expected smooth LOAD step <= 6.0% / 200ms, got $maxLoadStep", maxLoadStep <= 6.0)
+        assertTrue("Expected smooth TPS step <= 6.0% / 200ms, got $maxTpsStep", maxTpsStep <= 6.0)
+        assertTrue("Expected smooth Voltage step <= 0.08V / 200ms, got $maxVoltStep", maxVoltStep <= 0.08)
+    }
 }

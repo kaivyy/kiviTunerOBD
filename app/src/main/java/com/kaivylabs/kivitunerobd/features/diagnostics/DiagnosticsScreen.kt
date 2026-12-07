@@ -54,6 +54,7 @@ import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.obd.DiagnosticReportFormatter
+import com.kaivylabs.kivitunerobd.diagnostic.obd.TcmScanStatus
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.navigation.WindowWidthTier
 
@@ -78,6 +79,7 @@ fun DiagnosticsScreen(
     widthTier: WindowWidthTier,
     onOpenDtcScan: () -> Unit,
     onClearDtcsAndOpen: () -> Unit,
+    onOpenTcmScan: () -> Unit,
     onOpenFreezeFrame: () -> Unit,
     onOpenReadiness: () -> Unit,
     onOpenMode06: () -> Unit,
@@ -120,6 +122,17 @@ fun DiagnosticsScreen(
                 modeLabel = clearModeLabel,
                 icon = KiviIcons.Trash,
                 isDestructive = true
+            ),
+            DiagnosticCardSpec(
+                id = "tcm_scan",
+                title = localizedText(language, "Transmission (TCM)", "Transmisi (TCM)"),
+                description = localizedText(
+                    language,
+                    "Read-only physical scan on CAN TCM (7E1/7E9 or 18DA18F1) for transmission faults",
+                    "Pemindaian baca-saja modul transmisi CAN TCM (7E1/7E9 atau 18DA18F1)"
+                ),
+                modeLabel = "CAN 7E1 / UDS Read-Only",
+                icon = KiviIcons.Sliders
             ),
             DiagnosticCardSpec(
                 id = "freeze_frame",
@@ -180,6 +193,7 @@ fun DiagnosticsScreen(
     }
 
     val hasReportData = diagnosticSnapshot.dtcScan != null ||
+        diagnosticSnapshot.tcmScan != null ||
         diagnosticSnapshot.readiness != null ||
         diagnosticSnapshot.freezeFrame != null ||
         diagnosticSnapshot.mode06 != null ||
@@ -200,6 +214,25 @@ fun DiagnosticsScreen(
                 "$clearModeLabel acknowledged by ${it.respondingEcus.size.coerceAtLeast(1)} ECU(s)",
                 "$clearModeLabel dikonfirmasi oleh ${it.respondingEcus.size.coerceAtLeast(1)} ECU"
             )
+        }
+        "tcm_scan" -> diagnosticSnapshot.tcmScan?.let { tcm ->
+            when (tcm.status) {
+                TcmScanStatus.RESPONDED -> localizedText(
+                    language,
+                    "TCM: ${tcm.stored.size} stored | ${tcm.pending.size} pending | ${tcm.permanent.size} permanent",
+                    "TCM: ${tcm.stored.size} tersimpan | ${tcm.pending.size} tertunda | ${tcm.permanent.size} permanen"
+                )
+                TcmScanStatus.NO_RESPONSE -> localizedText(
+                    language,
+                    "No separate TCM response (${tcm.expectedResponseHeader ?: "7E9"})",
+                    "Tidak ada respons TCM terpisah (${tcm.expectedResponseHeader ?: "7E9"})"
+                )
+                TcmScanStatus.UNSUPPORTED_BUS -> localizedText(
+                    language,
+                    "Requires CAN bus (11-bit / 29-bit)",
+                    "Memerlukan bus CAN (11-bit / 29-bit)"
+                )
+            }
         }
         "freeze_frame" -> diagnosticSnapshot.freezeFrame?.let {
             localizedText(
@@ -242,6 +275,7 @@ fun DiagnosticsScreen(
         when (card.id) {
             "read_dtc" -> onOpenDtcScan()
             "clear_dtc" -> showClearConfirmation = true
+            "tcm_scan" -> onOpenTcmScan()
             "freeze_frame" -> onOpenFreezeFrame()
             "readiness" -> onOpenReadiness()
             "on_board_monitor" -> onOpenMode06()
@@ -265,7 +299,8 @@ fun DiagnosticsScreen(
             mode05 = diagnosticSnapshot.mode05,
             unitPreferences = unitPreferences,
             generatedAtMs = System.currentTimeMillis(),
-            vehicleProfile = activeProfile
+            vehicleProfile = activeProfile,
+            tcmResult = diagnosticSnapshot.tcmScan
         )
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"

@@ -22,7 +22,34 @@ import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessReport
 import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.EcuInfoRecord
 import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.IptCounter
 import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.VehicleInfoDecoder
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+enum class TcmScanStatus {
+    RESPONDED,
+    NO_RESPONSE,
+    UNSUPPORTED_BUS
+}
+
+data class TcmScanResult(
+    val status: TcmScanStatus,
+    val targetRequestHeader: String?,
+    val expectedResponseHeader: String?,
+    val respondingEcus: List<String>,
+    val stored: List<DtcRecord>,
+    val pending: List<DtcRecord>,
+    val permanent: List<DtcRecord>,
+    val usedUdsFallback: Boolean,
+    val modeNotes: List<String>,
+    val scannedAtMs: Long
+) {
+    val allCodes: List<DtcRecord>
+        get() = stored + pending + permanent
+
+    val totalCount: Int
+        get() = stored.size + pending.size + permanent.size
+}
 
 data class DtcScanResult(
     val stored: List<DtcRecord>,
@@ -85,7 +112,8 @@ class DiagnosticService(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val clearSettleDelayMs: Long = 250L,
     private val vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
-    private val customAdx: AdxProfile? = null
+    private val customAdx: AdxProfile? = null,
+    private val customInitCommands: List<String> = emptyList()
 ) {
     suspend fun scanDtcs(): ObdOutcome<DtcScanResult> = session.withPollingSuspended {
         val now = clockMs()
@@ -245,7 +273,8 @@ class DiagnosticService(
             )
         }
 
-        IsoTpReassembler.extractNegativeResponse(messages, requestedService = 0x04)?.let { nrc ->
+        val expectedClearSid = if (clearCmd.startsWith("14")) 0x14 else 0x04
+        IsoTpReassembler.extractNegativeResponse(messages, requestedService = expectedClearSid)?.let { nrc ->
             return@withPollingSuspended nrc
         }
 
@@ -605,6 +634,243 @@ class DiagnosticService(
         )
     }
 
+    /**
+     * Read-only physical TCM scan on CAN buses (`7E1 -> 7E9` for 11-bit CAN, `18DA18F1 -> 18DAF118` for 29-bit CAN).
+     * Never enters programming/extended sessions, never requests SecurityAccess, never executes routines,
+     * and always restores the default ECM/profile header before releasing the session lock.
+     */
+    suspend fun scanTcmReadOnly(): ObdOutcome<TcmScanResult> = session.withPollingSuspended {
+        val now = clockMs()
+        val isNonCanProfile = vehicleProfile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER ||
+            vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT ||
+            vehicleProfile == VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY ||
+            vehicleProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS
+        if (isNonCanProfile || (protocolFamily != ProtocolFamily.CAN_11BIT && protocolFamily != ProtocolFamily.CAN_29BIT)) {
+            return@withPollingSuspended ObdOutcome.Success(
+                TcmScanResult(
+                    status = TcmScanStatus.UNSUPPORTED_BUS,
+                    targetRequestHeader = null,
+                    expectedResponseHeader = null,
+                    respondingEcus = emptyList(),
+                    stored = emptyList(),
+                    pending = emptyList(),
+                    permanent = emptyList(),
+                    usedUdsFallback = false,
+                    modeNotes = listOf(
+                        "Direct physical TCM scan requires ISO 15765-4 CAN (11-bit or 29-bit). " +
+                            "Non-CAN K-Line/J1850/ALDL/J1939/DoIP buses were not probed."
+                    ),
+                    scannedAtMs = now
+                )
+            )
+        }
+
+        val (requestHeader, expectedResponseHeader, setupCommands) = if (protocolFamily == ProtocolFamily.CAN_29BIT) {
+            Triple("18DA18F1", "18DAF118", listOf("ATCP18", "ATSHDA18F1"))
+        } else {
+            Triple("7E1", "7E9", listOf("ATSH7E1"))
+        }
+
+        val notes = mutableListOf<String>()
+        var headerTouched = false
+        try {
+            for (setupCmd in setupCommands) {
+                when (val setupOutcome = session.executeRaw(setupCmd, timeoutMs = 3_000L)) {
+                    is ObdOutcome.TransportFailure -> return@withPollingSuspended setupOutcome
+                    is ObdOutcome.Timeout -> {
+                        headerTouched = true
+                        if (!setupOutcome.resynced) return@withPollingSuspended setupOutcome
+                        notes += "Adapter timed out configuring $setupCmd."
+                        return@withPollingSuspended ObdOutcome.Success(
+                            TcmScanResult(
+                                status = TcmScanStatus.NO_RESPONSE,
+                                targetRequestHeader = requestHeader,
+                                expectedResponseHeader = expectedResponseHeader,
+                                respondingEcus = emptyList(),
+                                stored = emptyList(),
+                                pending = emptyList(),
+                                permanent = emptyList(),
+                                usedUdsFallback = false,
+                                modeNotes = notes,
+                                scannedAtMs = now
+                            )
+                        )
+                    }
+                    is ObdOutcome.Success -> {
+                        headerTouched = true
+                        val lines = ElmResponseNormalizer.normalizeLines(setupOutcome.value, setupCmd)
+                        val err = ElmResponseNormalizer.classifyAdapterError(lines, setupOutcome.value)
+                        if (err != null && !lines.any { it.equals("OK", ignoreCase = true) }) {
+                            notes += "Adapter rejected $setupCmd."
+                            return@withPollingSuspended ObdOutcome.Success(
+                                TcmScanResult(
+                                    status = TcmScanStatus.NO_RESPONSE,
+                                    targetRequestHeader = requestHeader,
+                                    expectedResponseHeader = expectedResponseHeader,
+                                    respondingEcus = emptyList(),
+                                    stored = emptyList(),
+                                    pending = emptyList(),
+                                    permanent = emptyList(),
+                                    usedUdsFallback = false,
+                                    modeNotes = notes,
+                                    scannedAtMs = now
+                                )
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            val stored = mutableListOf<DtcRecord>()
+            val pending = mutableListOf<DtcRecord>()
+            val permanent = mutableListOf<DtcRecord>()
+            val respondingEcus = linkedSetOf<String>()
+            var tcmResponded = false
+            var obdModeResponded = false
+            var usedUdsFallback = false
+            var sawNonTcmWarning = false
+
+            fun filterTcm(messages: List<EcuMessage>): List<EcuMessage> {
+                val exact = messages.filter { it.ecuAddress.equals(expectedResponseHeader, ignoreCase = true) }
+                if (exact.isNotEmpty()) return exact
+                val otherConcrete = messages.filter { it.ecuAddress != "DEFAULT" && it.ecuAddress.isNotBlank() }
+                if (otherConcrete.isNotEmpty()) {
+                    if (!sawNonTcmWarning) {
+                        sawNonTcmWarning = true
+                        val others = otherConcrete.map { it.ecuAddress }.distinct().joinToString(", ")
+                        notes += "Received frames from $others instead of $expectedResponseHeader (adapter may have ignored ATSH)."
+                    }
+                    return emptyList()
+                }
+                return messages
+            }
+
+            val modeQueries = listOf(
+                Triple("03", 0x03, DtcStatus.STORED),
+                Triple("07", 0x07, DtcStatus.PENDING),
+                Triple("0A", 0x0A, DtcStatus.PERMANENT)
+            )
+            for ((cmd, reqSid, status) in modeQueries) {
+                val outcome = queryMessages(cmd, requestedService = reqSid, timeoutMs = 4_500L)
+                when (outcome) {
+                    is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable ->
+                        return@withPollingSuspended outcome
+                    is ObdOutcome.Timeout -> if (!outcome.resynced) {
+                        return@withPollingSuspended outcome
+                    } else {
+                        notes += "Mode $cmd timed out."
+                    }
+                    is ObdOutcome.Success -> {
+                        val expectedPosSid = (reqSid + 0x40) and 0xFF
+                        val tcmMessages = filterTcm(outcome.value)
+                            .filter { it.payload.isNotEmpty() && (it.payload[0].toInt() and 0xFF) == expectedPosSid }
+                        if (tcmMessages.isNotEmpty()) {
+                            tcmResponded = true
+                            obdModeResponded = true
+                            tcmMessages.forEach { msg -> respondingEcus += msg.ecuAddress }
+                            val decoded = DtcDecoder.decodeModeResponse(tcmMessages, status, protocolFamily, now)
+                            when (status) {
+                                DtcStatus.STORED -> stored += decoded
+                                DtcStatus.PENDING -> pending += decoded
+                                DtcStatus.PERMANENT -> permanent += decoded
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            val seenKeys = (stored + pending + permanent)
+                .map { it.ecuAddress.uppercase() to it.code.substringBefore('-').uppercase() }
+                .toMutableSet()
+
+            // Always try safe Default-Session UDS 0x19 02 so TCMs that disable generic Mode 03 or add UDS-only faults are covered.
+            val (udsCmd, udsOutcome) = queryUdsDtcsWithMaskFallback(timeoutMs = 4_500L, notes = notes)
+            when (udsOutcome) {
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable ->
+                    return@withPollingSuspended udsOutcome
+                is ObdOutcome.Timeout -> if (!udsOutcome.resynced) {
+                    return@withPollingSuspended udsOutcome
+                } else {
+                    notes += "UDS $udsCmd timed out."
+                }
+                is ObdOutcome.NegativeResponse -> {
+                    if (udsOutcome.ecuAddress.equals(expectedResponseHeader, ignoreCase = true) ||
+                        udsOutcome.ecuAddress == "DEFAULT"
+                    ) {
+                        tcmResponded = true
+                        respondingEcus += udsOutcome.ecuAddress
+                        notes += "TCM rejected UDS $udsCmd: ${udsOutcome.description}."
+                    }
+                }
+                is ObdOutcome.Success -> {
+                    val tcmMessages = filterTcm(udsOutcome.value)
+                        .filter {
+                            it.payload.size >= 3 &&
+                                (it.payload[0].toInt() and 0xFF) == 0x59 &&
+                                (it.payload[1].toInt() and 0xFF) == 0x02
+                        }
+                    if (tcmMessages.isNotEmpty()) {
+                        tcmResponded = true
+                        usedUdsFallback = true
+                        tcmMessages.forEach { msg -> respondingEcus += msg.ecuAddress }
+                        val decoded = UdsAndZevEngine.decodeUdsDtcs(tcmMessages, now)
+                        for (rec in decoded.records) {
+                            val key = rec.ecuAddress.uppercase() to rec.code.substringBefore('-').uppercase()
+                            if (seenKeys.add(key)) {
+                                if (rec.status == DtcStatus.PENDING) {
+                                    pending += rec
+                                } else {
+                                    stored += rec
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+
+            if (obdModeResponded && usedUdsFallback) {
+                notes += "Queried TCM via Mode 03/07/0A and Default-Session UDS $udsCmd (read-only)."
+            } else if (usedUdsFallback) {
+                notes += "Queried TCM via Default-Session UDS $udsCmd (read-only)."
+            } else if (obdModeResponded) {
+                notes += "Queried TCM via physical OBD-II Mode 03/07/0A (read-only)."
+            } else if (!tcmResponded && !sawNonTcmWarning) {
+                notes += "No response from physical TCM $expectedResponseHeader. " +
+                    "Transmission telemetry/DTCs may be integrated in ECM, manual transmission, behind SGW/MS-CAN, or use another OEM header."
+            }
+
+            ObdOutcome.Success(
+                TcmScanResult(
+                    status = if (tcmResponded) TcmScanStatus.RESPONDED else TcmScanStatus.NO_RESPONSE,
+                    targetRequestHeader = requestHeader,
+                    expectedResponseHeader = expectedResponseHeader,
+                    respondingEcus = respondingEcus.toList(),
+                    stored = stored,
+                    pending = pending,
+                    permanent = permanent,
+                    usedUdsFallback = usedUdsFallback,
+                    modeNotes = notes.distinct(),
+                    scannedAtMs = now
+                )
+            )
+        } finally {
+            if (headerTouched) {
+                withContext(NonCancellable) {
+                    restoreDefaultElmHeader(
+                        session = session,
+                        protocolFamily = protocolFamily,
+                        vehicleProfile = vehicleProfile,
+                        customInitCommands = customInitCommands,
+                        timeoutMs = 3_000L
+                    )
+                }
+            }
+        }
+    }
+
     private suspend fun scanJobdLegacyDtcs(now: Long, notes: MutableList<String>): ObdOutcome<DtcScanResult> {
         val stored = mutableListOf<DtcRecord>()
         when (val res13 = queryMessages("13", requestedService = 0x13)) {
@@ -635,11 +901,14 @@ class DiagnosticService(
 
     private suspend fun scanUdsDtcs(now: Long): ObdOutcome<DtcScanResult> {
         val notes = mutableListOf("UDS ISO 14229 Service 0x19 (3-byte DTC + FTB)")
-        val res = queryMessages(UdsAndZevEngine.READ_DTC_BY_MASK_CMD, requestedService = 0x19)
+        val (usedCmd, res) = queryUdsDtcsWithMaskFallback(notes = notes)
         if (res is ObdOutcome.Success) {
             val decoded = UdsAndZevEngine.decodeUdsDtcs(res.value, now)
             val stored = decoded.records.filter { it.status == DtcStatus.STORED }
             val pending = decoded.records.filter { it.status == DtcStatus.PENDING }
+            if (usedCmd != UdsAndZevEngine.READ_DTC_BY_MASK_CMD) {
+                notes += "Succeeded with narrower mask ($usedCmd)."
+            }
             return ObdOutcome.Success(
                 DtcScanResult(
                     stored = stored,
@@ -647,7 +916,7 @@ class DiagnosticService(
                     permanent = emptyList(),
                     milOn = decoded.milOn,
                     ecuReportedDtcCount = decoded.records.size,
-                    modeNotes = notes,
+                    modeNotes = notes.distinct(),
                     scannedAtMs = now
                 )
             )
@@ -658,14 +927,34 @@ class DiagnosticService(
         return when (res03) {
             is ObdOutcome.Success -> {
                 val stored = DtcDecoder.decodeModeResponse(res03.value, DtcStatus.STORED, protocolFamily, now)
-                ObdOutcome.Success(DtcScanResult(stored, emptyList(), emptyList(), stored.isNotEmpty(), stored.size, notes, now))
+                ObdOutcome.Success(DtcScanResult(stored, emptyList(), emptyList(), stored.isNotEmpty(), stored.size, notes.distinct(), now))
             }
-            is ObdOutcome.NoData -> ObdOutcome.Success(DtcScanResult(emptyList(), emptyList(), emptyList(), false, 0, notes, now))
+            is ObdOutcome.NoData -> ObdOutcome.Success(DtcScanResult(emptyList(), emptyList(), emptyList(), false, 0, notes.distinct(), now))
             else -> {
                 @Suppress("UNCHECKED_CAST")
                 res03 as ObdOutcome<DtcScanResult>
             }
         }
+    }
+
+    private suspend fun queryUdsDtcsWithMaskFallback(
+        timeoutMs: Long = 6_000L,
+        notes: MutableList<String>? = null
+    ): Pair<String, ObdOutcome<List<EcuMessage>>> {
+        val candidates = listOf(UdsAndZevEngine.READ_DTC_BY_MASK_CMD, "190209", "190208")
+        var lastCmd = candidates.first()
+        var lastOutcome: ObdOutcome<List<EcuMessage>> = ObdOutcome.NoData("")
+        for ((index, cmd) in candidates.withIndex()) {
+            lastCmd = cmd
+            val outcome = queryMessages(cmd, requestedService = 0x19, timeoutMs = timeoutMs)
+            lastOutcome = outcome
+            if (outcome is ObdOutcome.NegativeResponse && outcome.nrc == 0x31 && index < candidates.lastIndex) {
+                notes?.add("ECU rejected UDS mask ${cmd.takeLast(2)} (NRC 0x31); retrying narrower mask.")
+                continue
+            }
+            return cmd to outcome
+        }
+        return lastCmd to lastOutcome
     }
 
     private suspend fun scanJ1939Dtcs(now: Long): ObdOutcome<DtcScanResult> {
@@ -791,5 +1080,26 @@ class DiagnosticService(
                 if (outcome.resynced) "Command ${outcome.command} timed out (adapter resynced)"
                 else "Command ${outcome.command} timed out"
         }
+    }
+}
+
+internal suspend fun restoreDefaultElmHeader(
+    session: Elm327Session,
+    protocolFamily: ProtocolFamily,
+    vehicleProfile: VehicleProtocolProfile,
+    customInitCommands: List<String>,
+    timeoutMs: Long
+) {
+    val combinedHeaderCommands = (vehicleProfile.defaultElmInitCommands() + customInitCommands)
+        .filter { it.startsWith("ATSH") || it.startsWith("ATCP") }
+    if (combinedHeaderCommands.isNotEmpty()) {
+        for (cmd in combinedHeaderCommands) {
+            runCatching { session.executeRaw(cmd, timeoutMs = timeoutMs) }
+        }
+    } else if (protocolFamily == ProtocolFamily.CAN_29BIT) {
+        runCatching { session.executeRaw("ATCP18", timeoutMs = timeoutMs) }
+        runCatching { session.executeRaw("ATSHDB33F1", timeoutMs = timeoutMs) }
+    } else if (protocolFamily == ProtocolFamily.CAN_11BIT) {
+        runCatching { session.executeRaw("ATSH7DF", timeoutMs = timeoutMs) }
     }
 }

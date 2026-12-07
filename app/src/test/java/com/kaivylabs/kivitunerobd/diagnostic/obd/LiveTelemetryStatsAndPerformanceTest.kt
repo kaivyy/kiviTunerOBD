@@ -165,4 +165,25 @@ class LiveTelemetryStatsAndPerformanceTest {
             PidCatalog.clearDynamicDefinitions()
         }
     }
+
+    @Test
+    fun `store retains full 70s window prunes older entries and respects sample cap`() {
+        val store = LiveTelemetryStore()
+        store.startSession(setOf(0x0C))
+
+        // Record at 10Hz for 80s (801 samples)
+        for (step in 0..800) {
+            val ts = 1_000L + step * 100L
+            store.recordReadings(
+                listOf(DecodedPidReading(0x0C, "7E8", 800.0 + step, UnitKind.RPM, ts)),
+                sweepTimestampMs = ts
+            )
+        }
+
+        val timed = store.snapshot().timedHistoryFor(0x0C, UnitPreferences())
+        assertTrue("Expected > 650 samples across 70s window, got ${timed.size}", timed.size >= 690)
+        val spanMs = timed.last().timestampMs - timed.first().timestampMs
+        assertTrue("Expected retained span >= 60s, got ${spanMs}ms", spanMs >= 60_000L)
+        assertTrue("Expected older samples > 70s pruned, span=${spanMs}ms", spanMs <= 70_100L)
+    }
 }

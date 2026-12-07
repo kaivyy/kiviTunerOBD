@@ -60,6 +60,8 @@ import com.kaivylabs.kivitunerobd.diagnostic.freeze_frame.FreezeFrameSnapshot
 import com.kaivylabs.kivitunerobd.diagnostic.obd.DtcScanResult
 import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode05Result
 import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode06Result
+import com.kaivylabs.kivitunerobd.diagnostic.obd.TcmScanResult
+import com.kaivylabs.kivitunerobd.diagnostic.obd.TcmScanStatus
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitConverter
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolTransportMode
@@ -239,6 +241,186 @@ private fun DtcResultBody(
         DtcSection(storedHeading, result.stored, badgeDanger)
         DtcSection(pendingHeading, result.pending, badgeWarn)
         DtcSection(permHeading, result.permanent, colors.accentHighlight)
+    }
+
+    if (result.modeNotes.isNotEmpty()) {
+        InfoBox(
+            text = result.modeNotes.joinToString("\n"),
+            accentColor = colors.textSecondary
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TcmScanScreen(
+    connectionState: ConnectionState,
+    diagnosticSnapshot: DiagnosticSnapshot,
+    onScanTcm: () -> Unit,
+    onDismissError: () -> Unit,
+    onOpenAdapterSettings: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = KiviTheme.colors
+    val isBusy = diagnosticSnapshot.busyOperation == DiagnosticOperation.SCAN_TCM
+    val anyBusy = diagnosticSnapshot.busyOperation != null
+    val result = diagnosticSnapshot.tcmScan
+    val hasData = result != null
+
+    KiviSubpageScaffold(
+        title = kiviText("Transmission (TCM)", "Transmisi (TCM)"),
+        subtitle = kiviText(
+            "Read-only physical CAN scan (7E1 / 18DA18F1)",
+            "Pemindaian fisik CAN baca-saja (7E1 / 18DA18F1)"
+        ),
+        onBack = onBack,
+        modifier = modifier
+    ) {
+        InfoBox(
+            text = kiviText(
+                "Park vehicle safely (KOEO) before scanning. Strictly read-only (Mode 03/07/0A + Default-Session UDS 19 02). Never sends calibration, routine, or clutch/CVT adaptation resets.",
+                "Pastikan kendaraan berhenti/Parkir (KOEO) sebelum memindai. Murni baca-saja (Mode 03/07/0A + UDS 19 02 Default Session), tidak pernah mengirim reset adaptasi CVT/kopling atau perintah tulis."
+            ),
+            accentColor = colors.textSecondary
+        )
+
+        DiagnosticActionHeader(
+            isBusy = isBusy,
+            hasData = hasData,
+            noticeTitle = kiviText("TCM Scan Notice", "Pemberitahuan Scan TCM"),
+            errorMessage = diagnosticSnapshot.errorMessage,
+            onDismissError = onDismissError
+        ) {
+            if (!connectionState.isSessionActive) {
+                HonestStatusBanner(
+                    title = kiviText("Adapter not connected", "Adaptor belum terhubung"),
+                    message = kiviText(
+                        "Connect an ELM327 CAN adapter to a powered vehicle before scanning TCM.",
+                        "Hubungkan adaptor ELM327 CAN ke kendaraan yang aktif sebelum memindai TCM."
+                    ),
+                    actionLabel = kiviText("Adapter Settings", "Pengaturan Adaptor"),
+                    onAction = onOpenAdapterSettings
+                )
+            } else {
+                KiviPrimaryButton(
+                    text = when {
+                        isBusy -> kiviText("Scanning TCM...", "Memindai TCM...")
+                        result == null -> kiviText("Scan TCM (Read-Only)", "Pindai TCM (Baca Saja)")
+                        else -> kiviText("Rescan TCM", "Pindai Ulang TCM")
+                    },
+                    onClick = onScanTcm,
+                    enabled = !anyBusy,
+                    loading = isBusy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        DiagnosticContentContainer(
+            hasData = hasData,
+            isBusy = isBusy,
+            busyText = kiviText(
+                "Probing physical CAN TCM module and restoring ECM header...",
+                "Menghubungi modul TCM fisik CAN dan memulihkan header ECM..."
+            ),
+            label = "tcmContent"
+        ) {
+            result?.let { tcm ->
+                TcmResultBody(result = tcm)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TcmResultBody(result: TcmScanResult) {
+    val colors = KiviTheme.colors
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val statusLabel = when (result.status) {
+            TcmScanStatus.RESPONDED -> kiviText("TCM Responded", "TCM Merespons")
+            TcmScanStatus.NO_RESPONSE -> kiviText("No TCM Response", "TCM Tidak Merespons")
+            TcmScanStatus.UNSUPPORTED_BUS -> kiviText("CAN Required", "Khusus Bus CAN")
+        }
+        val statusColor = when (result.status) {
+            TcmScanStatus.RESPONDED -> if (result.totalCount > 0) colors.danger else colors.success
+            TcmScanStatus.NO_RESPONSE -> colors.warning
+            TcmScanStatus.UNSUPPORTED_BUS -> colors.textSecondary
+        }
+        StatusBadge(text = statusLabel, accentColor = statusColor)
+        if (result.targetRequestHeader != null && result.expectedResponseHeader != null) {
+            StatusBadge(
+                text = "${result.targetRequestHeader} -> ${result.expectedResponseHeader}",
+                accentColor = colors.accentHighlight
+            )
+        }
+        if (result.status == TcmScanStatus.RESPONDED) {
+            StatusBadge(
+                text = kiviText("Stored ${result.stored.size}", "Tersimpan ${result.stored.size}"),
+                accentColor = colors.textSecondary
+            )
+            StatusBadge(
+                text = kiviText("Pending ${result.pending.size}", "Tertunda ${result.pending.size}"),
+                accentColor = colors.textSecondary
+            )
+            StatusBadge(
+                text = kiviText("Perm ${result.permanent.size}", "Permanen ${result.permanent.size}"),
+                accentColor = colors.textSecondary
+            )
+        }
+    }
+
+    when (result.status) {
+        TcmScanStatus.RESPONDED -> {
+            if (result.totalCount == 0) {
+                InfoBox(
+                    text = kiviText(
+                        "Separate TCM (${result.respondingEcus.joinToString(", ")}) responded and reported zero transmission trouble codes.",
+                        "Modul TCM terpisah (${result.respondingEcus.joinToString(", ")}) merespons dan melaporkan nol kode kerusakan transmisi."
+                    ),
+                    accentColor = colors.success
+                )
+            } else {
+                DtcSection(
+                    kiviText("TCM Stored DTCs", "DTC TCM Tersimpan"),
+                    result.stored,
+                    colors.danger
+                )
+                DtcSection(
+                    kiviText("TCM Pending DTCs", "DTC TCM Tertunda"),
+                    result.pending,
+                    colors.warning
+                )
+                DtcSection(
+                    kiviText("TCM Permanent DTCs", "DTC TCM Permanen"),
+                    result.permanent,
+                    colors.accentHighlight
+                )
+            }
+        }
+        TcmScanStatus.NO_RESPONSE -> {
+            InfoBox(
+                text = kiviText(
+                    "No separate TCM answered on ${result.expectedResponseHeader ?: "CAN"}. On many vehicles TCM data lives inside ECM (7E8), or the vehicle has a manual gearbox, non-standard OEM header, MS-CAN bus, or Security Gateway (SGW).",
+                    "TCM terpisah tidak merespons di ${result.expectedResponseHeader ?: "CAN"}. Pada banyak mobil data transmisi menyatu di ECM (7E8), bertransmisi manual, memakai alamat pabrikan non-standar, bus MS-CAN, atau terhalang Security Gateway (SGW)."
+                ),
+                accentColor = colors.warning
+            )
+        }
+        TcmScanStatus.UNSUPPORTED_BUS -> {
+            InfoBox(
+                text = kiviText(
+                    "Physical TCM scan targets ISO 15765-4 CAN (11-bit 7E1 or 29-bit 18DA18F1). Active bus is non-CAN, so no CAN header probes were sent.",
+                    "Scan TCM fisik khusus bus CAN ISO 15765-4 (11-bit 7E1 atau 29-bit 18DA18F1). Bus aktif bukan CAN sehingga probing header tidak dikirim."
+                ),
+                accentColor = colors.textSecondary
+            )
+        }
     }
 
     if (result.modeNotes.isNotEmpty()) {

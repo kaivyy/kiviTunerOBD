@@ -30,7 +30,8 @@ object DiagnosticReportFormatter {
         mode05: Mode05Result?,
         unitPreferences: UnitPreferences,
         generatedAtMs: Long,
-        vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO
+        vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+        tcmResult: TcmScanResult? = null
     ): String {
         val sb = StringBuilder()
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(generatedAtMs))
@@ -89,6 +90,21 @@ object DiagnosticReportFormatter {
             appendDtcGroup(sb, storedLabel, dtcResult.stored)
             appendDtcGroup(sb, pendingLabel, dtcResult.pending)
             appendDtcGroup(sb, permLabel, dtcResult.permanent)
+            sb.appendLine()
+        }
+
+        if (tcmResult != null) {
+            sb.appendLine("Transmission Control Module (TCM - Read-Only)")
+            val targetLabel = tcmResult.targetRequestHeader ?: "N/A"
+            val expectedLabel = tcmResult.expectedResponseHeader ?: "N/A"
+            sb.appendLine("- Target: $targetLabel -> $expectedLabel (${tcmResult.status.name})")
+            if (tcmResult.status == TcmScanStatus.RESPONDED) {
+                appendDtcGroup(sb, "TCM Stored", tcmResult.stored)
+                appendDtcGroup(sb, "TCM Pending", tcmResult.pending)
+                appendDtcGroup(sb, "TCM Permanent", tcmResult.permanent)
+            } else if (tcmResult.modeNotes.isNotEmpty()) {
+                sb.appendLine("- Note: ${tcmResult.modeNotes.joinToString(" ")}")
+            }
             sb.appendLine()
         }
 

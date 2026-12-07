@@ -26,6 +26,7 @@ enum class AppDestination(val route: String, val label: String) {
 /** Dedicated full-screen secondary routes replacing nested popups. */
 object AppRoutes {
     const val DIAGNOSTICS_DTC = "diagnostics/dtc"
+    const val DIAGNOSTICS_TCM = "diagnostics/tcm"
     const val DIAGNOSTICS_FREEZE_FRAME = "diagnostics/freeze_frame"
     const val DIAGNOSTICS_READINESS = "diagnostics/readiness"
     const val DIAGNOSTICS_MODE06 = "diagnostics/mode06"
@@ -45,6 +46,7 @@ object AppRoutes {
     const val SETTINGS_POLLING = "settings/polling"
     const val SETTINGS_STORAGE = "settings/storage"
     const val SETTINGS_HOW_TO_USE = "settings/how_to_use"
+    const val SETTINGS_UPDATE = "settings/update"
     const val SETTINGS_INFO_PATTERN = "settings/info/{section}"
 
     fun historyPlayback(sessionId: String): String = "history/playback/$sessionId"

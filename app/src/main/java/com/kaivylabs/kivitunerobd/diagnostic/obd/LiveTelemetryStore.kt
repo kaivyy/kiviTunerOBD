@@ -22,12 +22,18 @@ data class ConvertedPidStats(
     val unit: String
 )
 
+data class TimedSample(
+    val timestampMs: Long,
+    val value: Float
+)
+
 data class LiveTelemetrySnapshot(
     val isConnected: Boolean = false,
     val supportedPids: Set<Int> = emptySet(),
     val droppedUnsupportedPids: Set<Int> = emptySet(),
     val latestReadings: Map<Int, DecodedPidReading> = emptyMap(),
     val histories: Map<Int, List<Double>> = emptyMap(),
+    val historyTimestamps: Map<Int, List<Long>> = emptyMap(),
     val statsByPid: Map<Int, PidSessionStats> = emptyMap(),
     val samplesPerSecond: Double = 0.0,
     val adapterVoltage: TelemetryValue = TelemetryValue.Unavailable("Not connected"),
@@ -78,6 +84,19 @@ data class LiveTelemetrySnapshot(
         }
     }
 
+    fun timedHistoryFor(pid: Int, unitPreferences: UnitPreferences): List<TimedSample> {
+        val def = PidCatalog.find(pid) ?: return emptyList()
+        val raw = histories[pid].orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val rawTs = historyTimestamps[pid].orEmpty()
+        val hasAlignedTs = rawTs.size == raw.size
+        return List(raw.size) { idx ->
+            val converted = UnitConverter.convert(raw[idx], def.unitKind, unitPreferences).first.toFloat()
+            val ts = if (hasAlignedTs) rawTs[idx] else idx.toLong()
+            TimedSample(timestampMs = ts, value = converted)
+        }
+    }
+
     fun statsFor(pid: Int, unitPreferences: UnitPreferences): ConvertedPidStats? {
         val raw = statsByPid[pid] ?: return null
         val def = PidCatalog.find(pid) ?: return null
@@ -112,8 +131,14 @@ data class LiveTelemetrySnapshot(
  * Thread-safe bounded ring-buffer store keeping raw metric readings and 3-strike drop state.
  */
 class LiveTelemetryStore(
-    private val maxSamplesPerPid: Int = 90
+    private val maxSamplesPerPid: Int = 1_200,
+    private val maxRetentionMs: Long = 70_000L
 ) {
+    private data class RawSample(
+        val timestampMs: Long,
+        val value: Double
+    )
+
     private class RunningAccumulator(
         var min: Double,
         var max: Double,
@@ -141,7 +166,7 @@ class LiveTelemetryStore(
     private val dropped = linkedSetOf<Int>()
     private val consecutiveMisses = mutableMapOf<Int, Int>()
     private val readings = mutableMapOf<Int, DecodedPidReading>()
-    private val ringBuffers = mutableMapOf<Int, ArrayDeque<Double>>()
+    private val ringBuffers = mutableMapOf<Int, ArrayDeque<RawSample>>()
     private val accumulators = mutableMapOf<Int, RunningAccumulator>()
     private val recentSampleTimestamps = ArrayDeque<Long>()
     private var adapterVoltage: TelemetryValue = TelemetryValue.Unavailable("Not connected")
@@ -194,11 +219,21 @@ class LiveTelemetryStore(
             }
             consecutiveMisses[pid] = 0
             readings[pid] = reading
-            val buffer = ringBuffers.getOrPut(pid) { ArrayDeque(maxSamplesPerPid.coerceAtLeast(1)) }
-            if (buffer.size >= maxSamplesPerPid) {
+            val buffer = ringBuffers.getOrPut(pid) { ArrayDeque(maxSamplesPerPid.coerceAtLeast(1).coerceAtMost(1_200)) }
+            val rawTs = if (reading.timestampMs > 0L) reading.timestampMs else sweepTimestampMs
+            val lastTs = buffer.lastOrNull()?.timestampMs
+            val ts = if (lastTs != null && rawTs < lastTs) lastTs else rawTs
+            buffer.addLast(RawSample(timestampMs = ts, value = reading.value))
+            val cap = maxSamplesPerPid.coerceAtLeast(1)
+            while (buffer.size > cap) {
                 buffer.removeFirst()
             }
-            buffer.addLast(reading.value)
+            if (maxRetentionMs > 0L) {
+                val cutoff = ts - maxRetentionMs
+                while (buffer.size > 2 && buffer.first().timestampMs < cutoff) {
+                    buffer.removeFirst()
+                }
+            }
 
             val acc = accumulators[pid]
             if (acc == null) {
@@ -285,7 +320,8 @@ class LiveTelemetryStore(
             supportedPids = supported.toSet(),
             droppedUnsupportedPids = dropped.toSet(),
             latestReadings = readings.toMap(),
-            histories = ringBuffers.mapValues { (_, deque) -> deque.toList() },
+            histories = ringBuffers.mapValues { (_, deque) -> deque.map { it.value } },
+            historyTimestamps = ringBuffers.mapValues { (_, deque) -> deque.map { it.timestampMs } },
             statsByPid = accumulators.mapValues { (_, acc) -> acc.toStats() },
             samplesPerSecond = rateHz,
             adapterVoltage = adapterVoltage,

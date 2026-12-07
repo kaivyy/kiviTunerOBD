@@ -326,12 +326,17 @@ private fun ExtendedProtocolDashboardRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             pair.forEach { (pid, labels, value) ->
+                val hint = PidCatalog.find(pid)?.let {
+                    UnitConverter.chartScaleHints(it.unitKind, unitPreferences, it.minValue)
+                }
                 CompactBottomMetricCard(
                     abbreviation = labels.first,
                     value = value,
                     fallbackUnit = labels.second,
                     decimals = if (pid in setOf(PidCatalog.EXT_EV_SOC, PidCatalog.EXT_EV_PACK_VOLTAGE, PidCatalog.EXT_EV_PACK_CURRENT, PidCatalog.EXT_EV_PACK_POWER)) 1 else 0,
                     samples = liveSnapshot.historyFor(pid, unitPreferences),
+                    minSpan = hint?.first ?: 0f,
+                    floorMin = hint?.second,
                     icon = KiviIcons.Activity,
                     centered = isCompact,
                     modifier = Modifier.weight(1f)
@@ -481,6 +486,11 @@ private fun CompactPhoneDashboard(
         onClick = onOpenDiagnostics
     )
 
+    val (mapMinSpan, mapFloor) = UnitConverter.chartScaleHints(UnitKind.PRESSURE_KPA, unitPreferences)
+    val (mafMinSpan, mafFloor) = UnitConverter.chartScaleHints(UnitKind.MAF_GS, unitPreferences)
+    val (tpsMinSpan, tpsFloor) = UnitConverter.chartScaleHints(UnitKind.PERCENT, unitPreferences, minValue = 0.0)
+    val (ltftMinSpan, ltftFloor) = UnitConverter.chartScaleHints(UnitKind.PERCENT, unitPreferences, minValue = -100.0)
+
     TwoColumnMetricRow(
         left = {
             CompactBottomMetricCard(
@@ -488,6 +498,8 @@ private fun CompactPhoneDashboard(
                 value = map,
                 fallbackUnit = unitPreferences.pressure.label,
                 samples = mapHistory,
+                minSpan = mapMinSpan,
+                floorMin = mapFloor,
                 icon = KiviIcons.Gauge,
                 centered = true,
                 modifier = Modifier.weight(1f)
@@ -500,6 +512,8 @@ private fun CompactPhoneDashboard(
                 fallbackUnit = "g/s",
                 decimals = 1,
                 samples = mafHistory,
+                minSpan = mafMinSpan,
+                floorMin = mafFloor,
                 icon = KiviIcons.Wind,
                 centered = true,
                 modifier = Modifier.weight(1f)
@@ -514,6 +528,8 @@ private fun CompactPhoneDashboard(
                 value = tps,
                 fallbackUnit = "%",
                 samples = tpsHistory,
+                minSpan = tpsMinSpan,
+                floorMin = tpsFloor,
                 icon = KiviIcons.Sliders,
                 centered = true,
                 modifier = Modifier.weight(1f)
@@ -526,6 +542,8 @@ private fun CompactPhoneDashboard(
                 fallbackUnit = "%",
                 decimals = 1,
                 samples = ltftHistory,
+                minSpan = ltftMinSpan,
+                floorMin = ltftFloor,
                 icon = KiviIcons.Droplet,
                 centered = true,
                 modifier = Modifier.weight(1f)
@@ -641,15 +659,19 @@ private fun MediumTabletDashboard(
         }
     }
 
+    val (mapMinSpan, mapFloor) = UnitConverter.chartScaleHints(UnitKind.PRESSURE_KPA, unitPreferences)
+    val (mafMinSpan, mafFloor) = UnitConverter.chartScaleHints(UnitKind.MAF_GS, unitPreferences)
+    val (tpsMinSpan, tpsFloor) = UnitConverter.chartScaleHints(UnitKind.PERCENT, unitPreferences, minValue = 0.0)
+    val (ltftMinSpan, ltftFloor) = UnitConverter.chartScaleHints(UnitKind.PERCENT, unitPreferences, minValue = -100.0)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        CompactBottomMetricCard("MAP", map, unitPreferences.pressure.label, icon = KiviIcons.Gauge, samples = mapHistory, modifier = Modifier.weight(1f))
-        CompactBottomMetricCard("MAF", maf, "g/s", icon = KiviIcons.Wind, decimals = 1, samples = mafHistory, modifier = Modifier.weight(1f))
-        CompactBottomMetricCard("TPS", tps, "%", icon = KiviIcons.Sliders, samples = tpsHistory, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("MAP", map, unitPreferences.pressure.label, icon = KiviIcons.Gauge, samples = mapHistory, minSpan = mapMinSpan, floorMin = mapFloor, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("MAF", maf, "g/s", icon = KiviIcons.Wind, decimals = 1, samples = mafHistory, minSpan = mafMinSpan, floorMin = mafFloor, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("TPS", tps, "%", icon = KiviIcons.Sliders, samples = tpsHistory, minSpan = tpsMinSpan, floorMin = tpsFloor, modifier = Modifier.weight(1f))
         CompactBottomMetricCard("STFT", stft, "%", icon = KiviIcons.Droplet, decimals = 1, modifier = Modifier.weight(1f))
-        CompactBottomMetricCard("LTFT", ltft, "%", icon = KiviIcons.Droplet, decimals = 1, samples = ltftHistory, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("LTFT", ltft, "%", icon = KiviIcons.Droplet, decimals = 1, samples = ltftHistory, minSpan = ltftMinSpan, floorMin = ltftFloor, modifier = Modifier.weight(1f))
     }
 }
 
@@ -770,15 +792,20 @@ private fun ExpandedCockpitDashboard(
         }
     }
 
+    val (mapMinSpan, mapFloor) = UnitConverter.chartScaleHints(UnitKind.PRESSURE_KPA, unitPreferences)
+    val (mafMinSpan, mafFloor) = UnitConverter.chartScaleHints(UnitKind.MAF_GS, unitPreferences)
+    val (tpsMinSpan, tpsFloor) = UnitConverter.chartScaleHints(UnitKind.PERCENT, unitPreferences, minValue = 0.0)
+    val (ltftMinSpan, ltftFloor) = UnitConverter.chartScaleHints(UnitKind.PERCENT, unitPreferences, minValue = -100.0)
+    val (vssMinSpan, vssFloor) = UnitConverter.chartScaleHints(UnitKind.SPEED_KMH, unitPreferences)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        CompactBottomMetricCard("MAP", map, unitPreferences.pressure.label, icon = KiviIcons.Gauge, samples = mapHistory, modifier = Modifier.weight(1f))
-        CompactBottomMetricCard("MAF", maf, "g/s", icon = KiviIcons.Wind, decimals = 1, samples = mafHistory, modifier = Modifier.weight(1f))
-        CompactBottomMetricCard("TPS", tps, "%", icon = KiviIcons.Sliders, samples = tpsHistory, modifier = Modifier.weight(1f))
-        CompactBottomMetricCard("LTFT", ltft, "%", icon = KiviIcons.Droplet, decimals = 1, samples = ltftHistory, modifier = Modifier.weight(1f))
-        CompactBottomMetricCard("VSS", speed, unitPreferences.speed.label, icon = KiviIcons.Activity, samples = vssHistory, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("MAP", map, unitPreferences.pressure.label, icon = KiviIcons.Gauge, samples = mapHistory, minSpan = mapMinSpan, floorMin = mapFloor, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("MAF", maf, "g/s", icon = KiviIcons.Wind, decimals = 1, samples = mafHistory, minSpan = mafMinSpan, floorMin = mafFloor, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("TPS", tps, "%", icon = KiviIcons.Sliders, samples = tpsHistory, minSpan = tpsMinSpan, floorMin = tpsFloor, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("LTFT", ltft, "%", icon = KiviIcons.Droplet, decimals = 1, samples = ltftHistory, minSpan = ltftMinSpan, floorMin = ltftFloor, modifier = Modifier.weight(1f))
+        CompactBottomMetricCard("VSS", speed, unitPreferences.speed.label, icon = KiviIcons.Activity, samples = vssHistory, minSpan = vssMinSpan, floorMin = vssFloor, modifier = Modifier.weight(1f))
     }
 }
 

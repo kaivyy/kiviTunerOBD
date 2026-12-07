@@ -265,7 +265,8 @@ fun KiviBottomNavigation(
     widthTier: WindowWidthTier,
     onSelect: (AppDestination) -> Unit,
     modifier: Modifier = Modifier,
-    backdropLayer: GraphicsLayer? = null
+    backdropLayer: GraphicsLayer? = null,
+    hasSettingsBadge: Boolean = false
 ) {
     val colors = KiviTheme.colors
     val isExpanded = widthTier == WindowWidthTier.EXPANDED
@@ -429,6 +430,7 @@ fun KiviBottomNavigation(
                             icon = iconForDestination(destination),
                             selected = isSelected,
                             horizontalLayout = isExpanded,
+                            showBadge = hasSettingsBadge && destination == AppDestination.SETTINGS,
                             onClick = { onSelect(destination) },
                             modifier = Modifier
                                 .weight(animatedWeight)
@@ -447,6 +449,7 @@ private fun BottomNavItem(
     icon: ImageVector,
     selected: Boolean,
     horizontalLayout: Boolean,
+    showBadge: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -485,12 +488,23 @@ private fun BottomNavItem(
                 horizontalArrangement = Arrangement.Center,
                 modifier = Modifier.padding(horizontal = 8.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(18.dp)
-                )
+                Box {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (showBadge) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentHighlight)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = label,
@@ -507,12 +521,23 @@ private fun BottomNavItem(
                 verticalArrangement = Arrangement.Center,
                 modifier = Modifier.padding(horizontal = if (selected) 6.dp else 2.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(17.dp)
-                )
+                Box {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    if (showBadge) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentHighlight)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = label,

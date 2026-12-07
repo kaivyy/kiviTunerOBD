@@ -1,6 +1,9 @@
 package com.kaivylabs.kivitunerobd.app
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.kaivylabs.kivitunerobd.BuildConfig
 import com.kaivylabs.kivitunerobd.core.model.AppLanguage
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
 import com.kaivylabs.kivitunerobd.core.model.PollingRatePreset
@@ -37,6 +40,8 @@ import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode05Result
 import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode06Result
 import com.kaivylabs.kivitunerobd.diagnostic.obd.PidDiscoveryService
 import com.kaivylabs.kivitunerobd.diagnostic.obd.PollingScope
+import com.kaivylabs.kivitunerobd.diagnostic.obd.TcmScanResult
+import com.kaivylabs.kivitunerobd.diagnostic.obd.TcmScanStatus
 import com.kaivylabs.kivitunerobd.diagnostic.obd.VehicleInfoResult
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.AdxDefinitionParser
@@ -59,6 +64,12 @@ import com.kaivylabs.kivitunerobd.transport.simulator.SimulatedElmTransport
 import com.kaivylabs.kivitunerobd.transport.usb.RawSerialProtocolBridge
 import com.kaivylabs.kivitunerobd.transport.usb.UsbSerialTransport
 import com.kaivylabs.kivitunerobd.transport.wifi.WifiTcpTransport
+import com.kaivylabs.kivitunerobd.updater.ApkInstallLauncher
+import com.kaivylabs.kivitunerobd.updater.AppUpdateManager
+import com.kaivylabs.kivitunerobd.updater.AppUpdateSettings
+import com.kaivylabs.kivitunerobd.updater.AppUpdateUiState
+import com.kaivylabs.kivitunerobd.updater.GitHubUpdateHttpClient
+import java.io.File
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.util.UUID
@@ -84,6 +95,7 @@ import kotlinx.coroutines.withContext
 enum class DiagnosticOperation {
     SCAN_DTCS,
     CLEAR_DTCS,
+    SCAN_TCM,
     FREEZE_FRAME,
     READINESS,
     MODE06,
@@ -94,6 +106,7 @@ enum class DiagnosticOperation {
 data class DiagnosticSnapshot(
     val busyOperation: DiagnosticOperation? = null,
     val dtcScan: DtcScanResult? = null,
+    val tcmScan: TcmScanResult? = null,
     val lastClear: ClearDtcResult? = null,
     val freezeFrame: FreezeFrameSnapshot? = null,
     val readiness: ReadinessReport? = null,
@@ -286,10 +299,35 @@ class AppContainer(appContext: Context) {
     private var activeSessionRecordId: String? = null
     private var diagnosticJob: Job? = null
 
+    val appUpdateManager = AppUpdateManager(
+        scope = appScope,
+        updatesCacheDir = File(appContext.cacheDir, "updates"),
+        currentVersionName = BuildConfig.VERSION_NAME,
+        currentVersionCode = BuildConfig.VERSION_CODE,
+        isDebugBuild = BuildConfig.DEBUG,
+        initialSettings = AppUpdateSettings.decode(
+            runCatching { storageRepository.loadAppSettingSync(SETTING_APP_UPDATE_CONFIG) }.getOrNull()
+        ),
+        persistSettings = { updated ->
+            storageRepository.saveAppSetting(SETTING_APP_UPDATE_CONFIG, updated.encode())
+        },
+        networkClient = GitHubUpdateHttpClient(),
+        hasNetwork = { requireValidated ->
+            hasNetworkConnection(appContext, requireValidated)
+        },
+        isObdSessionActive = {
+            val current = connectionState.value
+            current !is ConnectionState.Disconnected && current !is ConnectionState.Error
+        },
+        canRequestPackageInstalls = { ApkInstallLauncher.canRequestPackageInstalls(appContext) }
+    )
+    val updateState: StateFlow<AppUpdateUiState> = appUpdateManager.state
+
     init {
         loadInitialPersistedState()
         observePreferencesForLivePolling()
         observeConnectionForPolling()
+        appUpdateManager.initializeAndMaybeAutoCheck()
     }
 
     private fun observePreferencesForLivePolling() {
@@ -841,10 +879,27 @@ class AppContainer(appContext: Context) {
                         current.copy(
                             lastClear = res.value,
                             dtcScan = refreshedScan ?: current.dtcScan,
+                            tcmScan = null,
                             readiness = refreshedReadiness ?: current.readiness,
                             freezeFrame = null,
                             errorMessage = null
                         )
+                    }
+                    persistCurrentDiagnosticSession()
+                }
+                else -> _diagnosticSnapshot.update {
+                    it.copy(errorMessage = DiagnosticService.describeOutcomeFailure(res))
+                }
+            }
+        }
+    }
+
+    fun runTcmScan() {
+        launchDiagnostic(DiagnosticOperation.SCAN_TCM) { service ->
+            when (val res = service.scanTcmReadOnly()) {
+                is ObdOutcome.Success -> {
+                    _diagnosticSnapshot.update {
+                        it.copy(tcmScan = res.value, errorMessage = null)
                     }
                     persistCurrentDiagnosticSession()
                 }
@@ -1036,7 +1091,8 @@ class AppContainer(appContext: Context) {
             session = session,
             protocolFamily = initReport.protocol.family,
             vehicleProfile = initReport.vehicleProfile,
-            customAdx = activeCustomAdx
+            customAdx = activeCustomAdx,
+            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value)
         )
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]
@@ -1140,6 +1196,8 @@ class AppContainer(appContext: Context) {
 
         val dtcSummary = snapshot.dtcScan?.let {
             "${it.stored.size} stored | ${it.pending.size} pending | ${it.permanent.size} perm"
+        } ?: snapshot.tcmScan?.takeIf { it.status == TcmScanStatus.RESPONDED }?.let {
+            "TCM ${it.stored.size} stored | ${it.pending.size} pending"
         }
         val readinessSummary = snapshot.readiness?.let {
             "${it.readyCount}/${it.totalSupportedCount} ready"
@@ -1157,7 +1215,8 @@ class AppContainer(appContext: Context) {
             mode05 = snapshot.mode05,
             unitPreferences = units,
             generatedAtMs = System.currentTimeMillis(),
-            vehicleProfile = connectionCoordinator.activeProfile.value
+            vehicleProfile = connectionCoordinator.activeProfile.value,
+            tcmResult = snapshot.tcmScan
         )
 
         storageRepository.updateSessionDiagnosticSummary(
@@ -1168,8 +1227,19 @@ class AppContainer(appContext: Context) {
             readinessSummary = readinessSummary,
             reportText = reportText
         )
-        snapshot.dtcScan?.let { scan ->
-            storageRepository.replaceSessionDtcs(sessionId, scan.allCodes)
+        val combinedDtcs = buildList {
+            val seen = hashSetOf<Triple<String, String, com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcStatus>>()
+            snapshot.dtcScan?.allCodes.orEmpty().forEach { rec ->
+                val key = Triple(rec.ecuAddress.uppercase(), rec.code.substringBefore('-').uppercase(), rec.status)
+                if (seen.add(key)) add(rec)
+            }
+            snapshot.tcmScan?.allCodes.orEmpty().forEach { rec ->
+                val key = Triple(rec.ecuAddress.uppercase(), rec.code.substringBefore('-').uppercase(), rec.status)
+                if (seen.add(key)) add(rec)
+            }
+        }
+        if (combinedDtcs.isNotEmpty() || snapshot.dtcScan != null) {
+            storageRepository.replaceSessionDtcs(sessionId, combinedDtcs)
         }
         refreshHistoryAndStatsLocked()
     }
@@ -1287,11 +1357,55 @@ class AppContainer(appContext: Context) {
         }
     }
 
+    fun checkForUpdates(manual: Boolean = true) {
+        appUpdateManager.checkForUpdates(manual = manual)
+    }
+
+    fun setAutoUpdateCheckEnabled(enabled: Boolean) {
+        appUpdateManager.setAutoCheckEnabled(enabled)
+    }
+
+    fun downloadAvailableUpdate() {
+        appUpdateManager.downloadAvailableUpdate()
+    }
+
+    fun cancelUpdateDownload() {
+        appUpdateManager.cancelDownload()
+    }
+
+    fun skipAvailableUpdate() {
+        appUpdateManager.skipCurrentRelease()
+    }
+
+    fun refreshUpdateInstallPermission() {
+        appUpdateManager.refreshInstallPermission()
+    }
+
+    fun reportUpdateInstallLaunchFailure(detail: String?) {
+        appUpdateManager.reportInstallLaunchFailure(detail)
+    }
+
+    fun clearCachedUpdate() {
+        appUpdateManager.clearCachedUpdate()
+    }
+
+    private fun hasNetworkConnection(context: Context, requireValidated: Boolean): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        if (requireValidated && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+            return false
+        }
+        return true
+    }
+
     companion object {
         private const val SETTING_APP_LANGUAGE = "app_language"
         private const val SETTING_PROTOCOL_PROFILE = "protocol_profile_id"
         private const val SETTING_CUSTOM_INIT = "custom_init_commands"
         private const val SETTING_USB_OTG_CONFIG = "usb_otg_config"
         private const val SETTING_WIFI_ENDPOINT_CONFIG = "wifi_endpoint_config"
+        private const val SETTING_APP_UPDATE_CONFIG = "app_update_settings"
     }
 }

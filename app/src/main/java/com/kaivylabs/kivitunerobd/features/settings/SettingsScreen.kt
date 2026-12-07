@@ -66,6 +66,9 @@ import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.navigation.AppRoutes
 import com.kaivylabs.kivitunerobd.transport.UsbOtgSettings
 import com.kaivylabs.kivitunerobd.transport.WifiEndpointSettings
+import com.kaivylabs.kivitunerobd.updater.ApkInstallLauncher
+import com.kaivylabs.kivitunerobd.updater.AppUpdateUiState
+import com.kaivylabs.kivitunerobd.updater.UpdatePhase
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -80,6 +83,7 @@ fun SettingsScreen(
     customProfileCount: Int = 0,
     usbOtgSettings: UsbOtgSettings = UsbOtgSettings.defaultForProfile(activeProfile),
     wifiEndpointSettings: WifiEndpointSettings = WifiEndpointSettings.defaultForProfile(activeProfile),
+    updateState: AppUpdateUiState = AppUpdateUiState(),
     onSelectLanguage: (AppLanguage) -> Unit,
     onOpenSubroute: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -318,12 +322,54 @@ fun SettingsScreen(
         }
 
         SettingsSectionCard(title = kiviText("Application", "Aplikasi")) {
+            val updateSubtitle = when (val phase = updateState.phase) {
+                UpdatePhase.Checking -> kiviText("Checking GitHub Releases...", "Memeriksa rilis GitHub...")
+                is UpdatePhase.Downloading -> {
+                    val pct = if (phase.totalBytes > 0L) {
+                        ((phase.bytesRead * 100L) / phase.totalBytes).coerceIn(0L, 100L)
+                    } else {
+                        0L
+                    }
+                    kiviText("Downloading ${phase.release.tagName} ($pct%)", "Mengunduh ${phase.release.tagName} ($pct%)")
+                }
+                is UpdatePhase.Verifying -> kiviText("Verifying SHA-256...", "Memverifikasi SHA-256...")
+                is UpdatePhase.ReadyToInstall -> kiviText(
+                    "Ready to install: ${phase.release.tagName}",
+                    "Siap dipasang: ${phase.release.tagName}"
+                )
+                is UpdatePhase.UpdateAvailable -> kiviText(
+                    "Update available: ${phase.release.tagName}",
+                    "Versi baru tersedia: ${phase.release.tagName}"
+                )
+                is UpdatePhase.UpToDate -> kiviText(
+                    "Up to date (v${BuildConfig.VERSION_NAME})",
+                    "Versi terbaru (v${BuildConfig.VERSION_NAME})"
+                )
+                is UpdatePhase.Error -> phase.release?.let {
+                    kiviText("Retry update: ${it.tagName}", "Coba lagi: ${it.tagName}")
+                } ?: kiviText("Update check failed", "Gagal memeriksa pembaruan")
+                else -> {
+                    val autoLabel = if (updateState.settings.autoCheckEnabled) {
+                        kiviText("Auto ON", "Otomatis AKTIF")
+                    } else {
+                        kiviText("Auto OFF", "Otomatis MATI")
+                    }
+                    "v${BuildConfig.VERSION_NAME} | $autoLabel"
+                }
+            }
+            SettingsRowItem(
+                icon = KiviIcons.Download,
+                title = kiviText("App Updates", "Pembaruan Aplikasi"),
+                subtitle = updateSubtitle,
+                showBadge = updateState.hasPendingBanner,
+                onClick = { onOpenSubroute(AppRoutes.SETTINGS_UPDATE) }
+            )
             SettingsRowItem(
                 icon = KiviIcons.ListChecks,
                 title = kiviText("Permissions", "Izin Aplikasi"),
                 subtitle = kiviText(
-                    "Inspect Bluetooth, Location, and Network permissions",
-                    "Periksa izin Bluetooth, Lokasi, dan Jaringan"
+                    "Inspect Bluetooth, Location, Network, and Install permissions",
+                    "Periksa izin Bluetooth, Lokasi, Jaringan, dan Pasang Aplikasi"
                 ),
                 onClick = { onOpenSubroute(AppRoutes.settingsInfo("permissions")) }
             )
@@ -483,7 +529,7 @@ fun SettingsInfoScreen(
                 val granted = ContextCompat.checkSelfPermission(context, perm) ==
                     PackageManager.PERMISSION_GRANTED
                 "$name: ${if (granted) grantedLabel else notGrantedLabel}"
-            }
+            } + "\nREQUEST_INSTALL_PACKAGES: ${if (ApkInstallLauncher.canRequestPackageInstalls(context)) grantedLabel else notGrantedLabel}"
             kiviText("Android Permissions", "Izin Android") to kiviText(
                 "Permissions are requested only when scanning or connecting an adapter:\n\n$entries",
                 "Izin hanya diminta saat memindai atau menyambungkan adaptor:\n\n$entries"
@@ -548,6 +594,7 @@ private fun SettingsRowItem(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    showBadge: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = KiviTheme.colors
@@ -584,6 +631,14 @@ private fun SettingsRowItem(
                 color = colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentHighlight)
             )
         }
         Icon(

@@ -80,4 +80,27 @@ object UnitConverter {
         UnitKind.STEPS -> value to "steps"
         UnitKind.MILLISECONDS -> value to "ms"
     }
+
+    fun chartScaleHints(
+        kind: UnitKind,
+        prefs: UnitPreferences,
+        minValue: Double = 0.0
+    ): Pair<Float, Float?> = when (kind) {
+        UnitKind.RPM -> 600f to 0f
+        UnitKind.SPEED_KMH -> (if (prefs.speed == SpeedUnit.MPH) 12f else 20f) to 0f
+        UnitKind.TEMP_C -> (if (prefs.temperature == TemperatureUnit.FAHRENHEIT) 20f else 12f) to null
+        UnitKind.PRESSURE_KPA -> (if (prefs.pressure == PressureUnit.PSI) 3f else 20f) to 0f
+        UnitKind.PRESSURE_PA -> (if (prefs.pressure == PressureUnit.PSI) 0.5f else 200f) to null
+        UnitKind.PERCENT -> if (minValue < 0.0) 8f to null else 20f to 0f
+        UnitKind.MAF_GS -> 5f to 0f
+        UnitKind.VOLTAGE -> 1.6f to 0f
+        UnitKind.TIMING_DEG -> 10f to null
+        UnitKind.LAMBDA -> 0.2f to 0f
+        UnitKind.FUEL_RATE_LH -> 4f to 0f
+        UnitKind.TORQUE_NM -> 40f to null
+        UnitKind.CURRENT_A -> 10f to null
+        UnitKind.CURRENT_MA -> 50f to null
+        UnitKind.POWER_KW -> 10f to null
+        else -> 5f to (if (minValue >= 0.0) 0f else null)
+    }
 }

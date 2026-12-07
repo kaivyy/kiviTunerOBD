@@ -551,6 +551,11 @@ fun LiveDataScreen(
                             val fallbackUnit = def.customUnitLabel
                                 ?: UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
                             val spark = liveSnapshot.historyFor(def.pid, unitPreferences)
+                            val (sparkMinSpan, sparkFloorMin) = UnitConverter.chartScaleHints(
+                                kind = def.unitKind,
+                                prefs = unitPreferences,
+                                minValue = def.minValue
+                            )
                             val statsText = formatStatsLine(
                                 stats = liveSnapshot.statsFor(def.pid, unitPreferences),
                                 decimals = def.decimals
@@ -562,6 +567,8 @@ fun LiveDataScreen(
                                 fallbackUnit = fallbackUnit,
                                 statsSummary = statsText,
                                 sparkline = spark,
+                                sparkMinSpan = sparkMinSpan,
+                                sparkFloorMin = sparkFloorMin,
                                 selectedForFocus = isFocused,
                                 onToggleSelect = { onTogglePidSelection(def.pid) }
                             )
@@ -678,8 +685,14 @@ fun LiveDataScreen(
                 }
 
                 LiveDataViewMode.GRAPH -> {
-                    val graphDefs = (filteredDefs.filter { it.pid in selectedLivePids }
-                        .ifEmpty { filteredDefs.take(4) })
+                    val preferredDefaultGraphPids = listOf(0x0C, 0x0D, 0x11, 0x04, 0x0B, 0x05)
+                    val graphDefs = filteredDefs.filter { it.pid in selectedLivePids }
+                        .ifEmpty {
+                            val byPid = filteredDefs.associateBy { it.pid }
+                            val preferred = preferredDefaultGraphPids.mapNotNull { byPid[it] }
+                            val rest = filteredDefs.filterNot { it.pid in preferredDefaultGraphPids }
+                            (preferred + rest).take(4)
+                        }
                         .take(6)
                     val seriesColors = listOf(
                         colors.accentHighlight,
@@ -694,13 +707,23 @@ fun LiveDataScreen(
                         val fallbackUnit = def.customUnitLabel
                             ?: UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
                         val stats = liveSnapshot.statsFor(def.pid, unitPreferences)
+                        val timed = liveSnapshot.timedHistoryFor(def.pid, unitPreferences)
+                        val (minSpan, floorMin) = UnitConverter.chartScaleHints(
+                            kind = def.unitKind,
+                            prefs = unitPreferences,
+                            minValue = def.minValue
+                        )
                         ChartSeries(
                             label = def.shortName,
                             unit = valState.displayUnit(fallbackUnit),
                             currentText = valState.displayNumber(def.decimals),
-                            values = liveSnapshot.historyFor(def.pid, unitPreferences),
+                            values = timed.map { it.value },
                             color = seriesColors[idx % seriesColors.size],
-                            rangeText = formatCompactRange(stats, def.decimals)
+                            rangeText = formatCompactRange(stats, def.decimals),
+                            decimals = def.decimals,
+                            timestampsMs = timed.map { it.timestampMs },
+                            minSpan = minSpan,
+                            floorMin = floorMin
                         )
                     }
                     MultiParameterLineChart(series = series)
@@ -923,6 +946,8 @@ private fun LivePidRow(
     fallbackUnit: String,
     statsSummary: String?,
     sparkline: List<Float>,
+    sparkMinSpan: Float,
+    sparkFloorMin: Float?,
     selectedForFocus: Boolean,
     onToggleSelect: () -> Unit
 ) {
@@ -972,6 +997,8 @@ private fun LivePidRow(
 
         InlineSparkline(
             samples = sparkline,
+            minSpan = sparkMinSpan,
+            floorMin = sparkFloorMin,
             modifier = Modifier.width(64.dp)
         )
 

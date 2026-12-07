@@ -21,8 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -183,6 +183,8 @@ fun CompactBottomMetricCard(
     icon: ImageVector? = null,
     decimals: Int = 0,
     samples: List<Float> = emptyList(),
+    minSpan: Float = 0f,
+    floorMin: Float? = null,
     centered: Boolean = false
 ) {
     val colors = KiviTheme.colors
@@ -250,9 +252,10 @@ fun CompactBottomMetricCard(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(14.dp)
+                .height(16.dp)
         ) {
-            if (samples.size < 2) {
+            val clean = samples.filter { it.isFinite() }
+            if (clean.size < 2) {
                 val y = size.height / 2f
                 drawLine(
                     color = colors.trackInactive,
@@ -262,20 +265,35 @@ fun CompactBottomMetricCard(
                     cap = StrokeCap.Round
                 )
             } else {
-                val min = samples.min()
-                val max = samples.max()
-                val span = (max - min).takeIf { it > 0.0001f } ?: 1f
-                val stepX = size.width / (samples.size - 1).toFloat()
-                val path = Path()
-                samples.forEachIndexed { index, sample ->
-                    val x = index * stepX
-                    val y = size.height - ((sample - min) / span) * size.height
-                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                val scale = TelemetryChartMath.computeAxisScale(
+                    values = clean,
+                    minSpan = minSpan,
+                    floorMin = floorMin
+                )
+                val smoothed = TelemetryChartMath.smoothVisualValues(clean.toFloatArray())
+                val padY = 1.5.dp.toPx()
+                val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
+                val xs = FloatArray(smoothed.size)
+                val ys = FloatArray(smoothed.size)
+                val stepX = size.width / (smoothed.size - 1).toFloat()
+                smoothed.forEachIndexed { index, sample ->
+                    xs[index] = index * stepX
+                    ys[index] = (padY + usableH - ((sample - scale.min) / scale.span) * usableH)
+                        .coerceIn(padY, size.height - padY)
+                }
+                val path = if (smoothed.size >= 3) {
+                    buildMonotoneSmoothPath(xs, ys)
+                } else {
+                    buildLinearPath(xs, ys)
                 }
                 drawPath(
                     path = path,
                     color = colors.accentHighlight,
-                    style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(
+                        width = 1.65.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
                 )
             }
         }

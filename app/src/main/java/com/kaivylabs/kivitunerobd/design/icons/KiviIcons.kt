@@ -473,6 +473,20 @@ object KiviIcons {
         }
     }
 
+    val Download: ImageVector by lazy {
+        strokeIcon("Download") {
+            moveTo(12f, 4f)
+            verticalLineTo(15f)
+            moveTo(7.5f, 10.5f)
+            lineTo(12f, 15f)
+            lineTo(16.5f, 10.5f)
+            moveTo(4.5f, 17f)
+            verticalLineTo(19f)
+            horizontalLineTo(19.5f)
+            verticalLineTo(17f)
+        }
+    }
+
     val Globe: ImageVector by lazy {
         strokeIcon("Globe") {
             moveTo(12f, 3f)

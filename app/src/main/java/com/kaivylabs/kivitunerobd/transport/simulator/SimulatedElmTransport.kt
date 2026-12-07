@@ -7,6 +7,7 @@ import com.kaivylabs.kivitunerobd.transport.TransportType
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.channels.Channel
@@ -69,6 +70,8 @@ class SimulatedElmTransport(
     private var spacesEnabled = true
     private var linefeedsEnabled = false
     private var selectedProtocol = '0'
+    private var activeHeader: String? = null
+    private var activeCanPriority: String? = null
     private var storedDtcCleared = false
     private var missingPromptInjected = false
     private var commandCount = 0
@@ -159,6 +162,8 @@ class SimulatedElmTransport(
                 headersEnabled = false
                 spacesEnabled = true
                 linefeedsEnabled = false
+                activeHeader = null
+                activeCanPriority = null
                 if (profile == SimulatorProfile.CLONE_FAKE_OK) "ELM327 v2.1" else "ELM327 v1.5"
             }
             cmd == "ATD" -> {
@@ -167,6 +172,8 @@ class SimulatedElmTransport(
                 spacesEnabled = true
                 linefeedsEnabled = false
                 selectedProtocol = '0'
+                activeHeader = null
+                activeCanPriority = null
                 "OK"
             }
             cmd == "ATE0" -> {
@@ -203,8 +210,16 @@ class SimulatedElmTransport(
             }
             cmd.startsWith("ATAT") -> "OK"
             cmd == "ATCAF0" || cmd == "ATCAF1" || cmd == "ATAL" || cmd == "ATPC" -> "OK"
+            cmd.startsWith("ATSH") -> {
+                activeHeader = cmd.removePrefix("ATSH").ifEmpty { null }
+                "OK"
+            }
+            cmd.startsWith("ATCP") -> {
+                activeCanPriority = cmd.removePrefix("ATCP").ifEmpty { null }
+                "OK"
+            }
             cmd == "ATBI" || cmd.startsWith("ATKW") || cmd.startsWith("ATSW") ||
-                cmd.startsWith("ATIB") || cmd.startsWith("ATIIA") || cmd.startsWith("ATSH") ||
+                cmd.startsWith("ATIB") || cmd.startsWith("ATIIA") ||
                 cmd.startsWith("ATWM") || cmd.startsWith("ATST") || cmd.startsWith("ATCRA") ||
                 cmd == "ATALDL8192" || cmd == "ATKLINE10400" || cmd == "ATDOIP" -> "OK"
             cmd == "ATBD" -> "61 01 44 82 0B B8 3C 22 20 8E"
@@ -267,7 +282,24 @@ class SimulatedElmTransport(
         return "$prefix$body"
     }
 
-    private fun can11DualEcuReply(cmd: String): String = when (cmd) {
+    private fun can11DualEcuReply(cmd: String): String {
+        if (activeHeader == "7E1") {
+            return when (cmd) {
+                "03" -> if (storedDtcCleared) "7E9 02 43 00" else "7E9 04 43 01 07 30"
+                "07" -> if (storedDtcCleared) "7E9 02 47 00" else "7E9 04 47 01 07 41"
+                "0A" -> "7E9 02 4A 00"
+                "19020D", "190209", "190208" -> if (storedDtcCleared) {
+                    "7E9 03 59 02 0D"
+                } else {
+                    formatCan11IsoTpLines(
+                        "7E9",
+                        listOf(0x59, 0x02, 0x0D, 0x07, 0x30, 0x00, 0x09, 0x07, 0x41, 0x00, 0x04)
+                    )
+                }
+                else -> "NO DATA"
+            }
+        }
+        return when (cmd) {
         "0100" -> if (headersEnabled) {
             "7E8 06 41 00 BE 3F B8 13\n7E9 06 41 00 88 18 00 01"
         } else {
@@ -331,18 +363,35 @@ class SimulatedElmTransport(
         } else {
             "NO DATA"
         }
+        }
     }
 
-    private fun can29Reply(cmd: String): String = when (cmd) {
-        "0100" -> "18 DA F1 10 06 41 00 BE 3E B8 11"
-        "010C" -> "18 DA F1 10 04 41 0C 0B B8"
-        "03" -> "18 DA F1 10 04 43 01 04 56"
-        "0902" -> {
-            "18 DA F1 10 10 14 49 02 01 4A 54 44\n" +
-                "18 DA F1 10 21 4B 4E 33 44 55 35 41\n" +
-                "18 DA F1 10 22 30 31 32 33 34 35 36"
+    private fun can29Reply(cmd: String): String {
+        if (activeHeader == "DA18F1" && (activeCanPriority == null || activeCanPriority == "18")) {
+            return when (cmd) {
+                "03" -> if (storedDtcCleared) "18 DA F1 18 02 43 00" else "18 DA F1 18 04 43 01 07 15"
+                "07" -> "18 DA F1 18 02 47 00"
+                "0A" -> "18 DA F1 18 02 4A 00"
+                "19020D" -> "18 DA F1 18 03 7F 19 31"
+                "190209", "190208" -> if (storedDtcCleared) {
+                    "18 DA F1 18 03 59 02 09"
+                } else {
+                    "18 DA F1 18 07 59 02 09 07 15 00 09"
+                }
+                else -> "NO DATA"
+            }
         }
-        else -> "NO DATA"
+        return when (cmd) {
+            "0100" -> "18 DA F1 10 06 41 00 BE 3E B8 11"
+            "010C" -> "18 DA F1 10 04 41 0C 0B B8"
+            "03" -> "18 DA F1 10 04 43 01 04 56"
+            "0902" -> {
+                "18 DA F1 10 10 14 49 02 01 4A 54 44\n" +
+                    "18 DA F1 10 21 4B 4E 33 44 55 35 41\n" +
+                    "18 DA F1 10 22 30 31 32 33 34 35 36"
+            }
+            else -> "NO DATA"
+        }
     }
 
     private fun legacyIso9141Reply(cmd: String): String = when (cmd) {
@@ -573,84 +622,48 @@ class SimulatedElmTransport(
         val voltage: Double
     )
 
+    private fun smoothstep(edge0: Double, edge1: Double, x: Double): Double {
+        if (edge1 <= edge0) return if (x >= edge1) 1.0 else 0.0
+        val u = ((x - edge0) / (edge1 - edge0)).coerceIn(0.0, 1.0)
+        return u * u * (3.0 - 2.0 * u)
+    }
+
+    private fun smoothPulse(
+        t: Double,
+        riseStart: Double,
+        riseEnd: Double,
+        fallStart: Double,
+        fallEnd: Double
+    ): Double = smoothstep(riseStart, riseEnd, t) * (1.0 - smoothstep(fallStart, fallEnd, t))
+
     private fun sampleDynamicSnapshot(): DynamicDriveState {
         val elapsedMs = (clockMs() - openedAtMs).coerceAtLeast(0L)
         val t = (elapsedMs % 28_000L) / 1000.0
-        val ripple = sin(t * 2.0 * PI / 3.5)
+        val phase = 2.0 * PI * t / 28.0
 
-        return when {
-            t < 4.0 -> DynamicDriveState(
-                rpm = 760.0 + ripple * 28.0,
-                speedKmh = 0.0,
-                ectC = 86.0 + t * 0.4,
-                iatC = 33.0,
-                oilTempC = 89.0,
-                mapKpa = 31.0 + ripple * 1.5,
-                mafGs = 2.85 + ripple * 0.15,
-                tpsPercent = 11.4,
-                loadPercent = 24.5 + ripple * 1.2,
-                stftPercent = -1.8 + ripple * 0.9,
-                ltftPercent = 3.1,
-                timingDeg = 12.0 + ripple * 1.5,
-                voltage = 14.15
-            )
-            t < 14.0 -> {
-                val u = (t - 4.0) / 10.0
-                val gearRpm = when {
-                    t < 8.0 -> 1400.0 + ((t - 4.0) / 4.0) * 2850.0
-                    t < 11.5 -> 2400.0 + ((t - 8.0) / 3.5) * 1900.0
-                    else -> 2550.0 + ((t - 11.5) / 2.5) * 1050.0
-                }
-                DynamicDriveState(
-                    rpm = gearRpm + ripple * 45.0,
-                    speedKmh = u * 92.0,
-                    ectC = 87.6 + u * 3.2,
-                    iatC = 33.0 + u * 3.5,
-                    oilTempC = 90.0 + u * 4.5,
-                    mapKpa = 58.0 + sin(u * PI) * 38.0,
-                    mafGs = 12.0 + sin(u * PI) * 34.0,
-                    tpsPercent = 32.0 + sin(u * PI) * 34.0,
-                    loadPercent = 48.0 + sin(u * PI) * 30.0,
-                    stftPercent = -2.4 + ripple * 2.1,
-                    ltftPercent = 3.1,
-                    timingDeg = 22.0 + u * 10.0,
-                    voltage = 14.32
-                )
-            }
-            t < 21.0 -> DynamicDriveState(
-                rpm = 2420.0 + ripple * 55.0,
-                speedKmh = 90.0 + ripple * 2.5,
-                ectC = 90.5 + ripple * 0.4,
-                iatC = 35.0,
-                oilTempC = 94.0,
-                mapKpa = 46.0 + ripple * 3.0,
-                mafGs = 16.4 + ripple * 0.9,
-                tpsPercent = 23.5 + ripple * 1.5,
-                loadPercent = 35.0 + ripple * 2.5,
-                stftPercent = 0.8 + ripple * 1.2,
-                ltftPercent = 2.8,
-                timingDeg = 31.0 + ripple * 1.5,
-                voltage = 14.28
-            )
-            else -> {
-                val d = (t - 21.0) / 7.0
-                DynamicDriveState(
-                    rpm = (2420.0 * (1.0 - d) + 760.0 * d) + ripple * 30.0,
-                    speedKmh = 90.0 * (1.0 - d),
-                    ectC = 90.2 - d * 3.8,
-                    iatC = 34.5 - d * 1.2,
-                    oilTempC = 93.5 - d * 3.0,
-                    mapKpa = 24.0 + d * 7.0,
-                    mafGs = 3.4 + (1.0 - d) * 6.0,
-                    tpsPercent = 9.5 + d * 1.8,
-                    loadPercent = 16.0 + d * 8.0,
-                    stftPercent = 1.2 - d * 2.6,
-                    ltftPercent = 3.0,
-                    timingDeg = 16.0 - d * 4.0,
-                    voltage = 14.18
-                )
-            }
-        }
+        val accel = smoothPulse(t, 2.5, 6.0, 13.0, 16.5)
+        val cruise = smoothPulse(t, 12.5, 16.0, 20.5, 25.5)
+        val speedEnv = smoothPulse(t, 2.5, 13.5, 20.0, 26.5)
+        val shift1Dip = exp(-((t - 7.3) / 0.55) * ((t - 7.3) / 0.55)) * 880.0
+        val shift2Dip = exp(-((t - 11.1) / 0.55) * ((t - 11.1) / 0.55)) * 720.0
+
+        return DynamicDriveState(
+            rpm = (760.0 + accel * 2850.0 + cruise * 1650.0 - shift1Dip - shift2Dip + sin(phase * 7.0) * 24.0)
+                .coerceAtLeast(700.0),
+            speedKmh = (speedEnv * 92.0 + cruise * sin(phase * 4.0) * 1.6)
+                .coerceAtLeast(0.0),
+            ectC = 86.5 + 4.0 * smoothPulse(t, 3.0, 15.0, 21.0, 27.5),
+            iatC = 33.0 + 3.0 * smoothPulse(t, 4.0, 16.0, 21.0, 27.5),
+            oilTempC = 89.5 + 5.0 * smoothPulse(t, 4.0, 17.0, 21.5, 27.5),
+            mapKpa = 31.0 + accel * 64.0 + cruise * 18.0 + sin(phase * 5.0) * 2.0,
+            mafGs = 2.9 + accel * 40.0 + cruise * 13.5 + sin(phase * 6.0) * 0.6,
+            tpsPercent = 11.5 + accel * 48.0 + cruise * 14.0 + sin(phase * 4.0) * 2.2,
+            loadPercent = 24.0 + accel * 54.0 + cruise * 15.0 + sin(phase * 5.0) * 2.5,
+            stftPercent = -0.8 - accel * 2.2 + cruise * 1.6 + sin(phase * 4.0) * 1.4,
+            ltftPercent = 2.8 + 0.6 * sin(phase),
+            timingDeg = 12.0 + accel * 16.0 + cruise * 18.0 + sin(phase * 5.0) * 1.2,
+            voltage = 14.15 + 0.18 * smoothPulse(t, 2.5, 7.0, 20.0, 26.5) + 0.03 * sin(phase * 3.0)
+        )
     }
 
     private fun sensorBytesForPid(pid: Int): List<Int>? {

@@ -15,7 +15,10 @@ import com.kaivylabs.kivitunerobd.data.storage.StorageStats
 import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcRecord
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCategory
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
+import com.kaivylabs.kivitunerobd.features.settings.howToUseDtcPrefixes
 import com.kaivylabs.kivitunerobd.features.settings.howToUseFeatures
+import com.kaivylabs.kivitunerobd.features.settings.howToUseGlossary
+import com.kaivylabs.kivitunerobd.features.settings.howToUseNormalRanges
 import com.kaivylabs.kivitunerobd.features.settings.howToUseSteps
 import com.kaivylabs.kivitunerobd.features.settings.howToUseTroubleshooting
 import com.kaivylabs.kivitunerobd.features.settings.howToUseVehicleGuides
@@ -146,6 +149,8 @@ class KiviI18nAndGuideTest {
             assertTrue(en.title.isNotBlank() && id.title.isNotBlank())
             assertTrue(en.summary.isNotBlank() && id.summary.isNotBlank())
             assertTrue(en.bullets.isNotEmpty() && id.bullets.isNotEmpty())
+            assertTrue(en.bullets.all { it.isNotBlank() && !it.contains('\u2014') })
+            assertTrue(id.bullets.all { it.isNotBlank() && !it.contains('\u2014') })
             assertTrue(en.tip.isNotBlank() && id.tip.isNotBlank())
             assertNotEquals(en.title, id.title)
             assertFalse(en.summary.contains('\u2014') || id.summary.contains('\u2014'))
@@ -154,13 +159,51 @@ class KiviI18nAndGuideTest {
 
         val faqEn = howToUseTroubleshooting(AppLanguage.ENGLISH)
         val faqId = howToUseTroubleshooting(AppLanguage.INDONESIAN)
-        assertEquals(4, faqEn.size)
-        assertEquals(4, faqId.size)
+        assertEquals(7, faqEn.size)
+        assertEquals(7, faqId.size)
         faqEn.zip(faqId).forEach { (en, id) ->
             assertEquals(en.id, id.id)
             assertNotEquals(en.title, id.title)
             assertTrue(en.solution.isNotBlank() && id.solution.isNotBlank())
             assertFalse(en.solution.contains('\u2014') || id.solution.contains('\u2014'))
+        }
+
+        val dtcEn = howToUseDtcPrefixes(AppLanguage.ENGLISH)
+        val dtcId = howToUseDtcPrefixes(AppLanguage.INDONESIAN)
+        assertEquals(4, dtcEn.size)
+        assertEquals(4, dtcId.size)
+        assertEquals(listOf("P", "C", "B", "U"), dtcEn.map { it.prefix })
+        dtcEn.zip(dtcId).forEach { (en, id) ->
+            assertEquals(en.prefix, id.prefix)
+            assertTrue(en.name.isNotBlank() && id.name.isNotBlank())
+            assertTrue(en.plainMeaning.isNotBlank() && id.plainMeaning.isNotBlank())
+            assertNotEquals(en.name, id.name)
+            assertFalse(en.plainMeaning.contains('\u2014') || id.plainMeaning.contains('\u2014'))
+        }
+
+        val rangesEn = howToUseNormalRanges(AppLanguage.ENGLISH)
+        val rangesId = howToUseNormalRanges(AppLanguage.INDONESIAN)
+        assertEquals(6, rangesEn.size)
+        assertEquals(6, rangesId.size)
+        rangesEn.zip(rangesId).forEach { (en, id) ->
+            assertEquals(en.id, id.id)
+            assertTrue(en.label.isNotBlank() && id.label.isNotBlank())
+            assertTrue(en.normalRange.isNotBlank() && id.normalRange.isNotBlank())
+            assertTrue(en.watchOut.isNotBlank() && id.watchOut.isNotBlank())
+            assertNotEquals(en.label, id.label)
+            assertFalse(en.watchOut.contains('\u2014') || id.watchOut.contains('\u2014'))
+        }
+
+        val glossaryEn = howToUseGlossary(AppLanguage.ENGLISH)
+        val glossaryId = howToUseGlossary(AppLanguage.INDONESIAN)
+        assertEquals(7, glossaryEn.size)
+        assertEquals(7, glossaryId.size)
+        glossaryEn.zip(glossaryId).forEach { (en, id) ->
+            assertEquals(en.id, id.id)
+            assertTrue(en.term.isNotBlank() && id.term.isNotBlank())
+            assertTrue(en.meaning.isNotBlank() && id.meaning.isNotBlank())
+            assertNotEquals(en.term, id.term)
+            assertFalse(en.meaning.contains('\u2014') || id.meaning.contains('\u2014'))
         }
 
         val guidesEn = howToUseVehicleGuides(AppLanguage.ENGLISH)

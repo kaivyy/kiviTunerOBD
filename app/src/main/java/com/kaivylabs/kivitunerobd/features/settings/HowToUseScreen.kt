@@ -13,18 +13,19 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -32,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,6 +78,14 @@ internal enum class HowToIllustrationKind {
     LIVE_DASHBOARD,
     DTC_DIAGNOSTICS,
     RECORD_EXPORT
+}
+
+internal enum class HowToSectionTab {
+    QUICK_START,
+    GLOSSARY,
+    MENUS,
+    VEHICLES,
+    TROUBLESHOOTING
 }
 
 internal data class HowToStepSpec(
@@ -107,71 +118,258 @@ internal data class VehicleSupportGuideItem(
     val summary: String
 )
 
+internal data class DtcPrefixGuideItem(
+    val prefix: String,
+    val name: String,
+    val plainMeaning: String
+)
+
+internal data class NormalRangeGuideItem(
+    val id: String,
+    val label: String,
+    val normalRange: String,
+    val watchOut: String
+)
+
+internal data class GlossaryTermItem(
+    val id: String,
+    val term: String,
+    val meaning: String
+)
+
+internal fun howToUseDtcPrefixes(language: AppLanguage): List<DtcPrefixGuideItem> = listOf(
+    DtcPrefixGuideItem(
+        prefix = "P",
+        name = localizedText(language, "Powertrain (Engine & Gearbox)", "Mesin & Transmisi (Powertrain)"),
+        plainMeaning = localizedText(
+            language,
+            "Most common codes (for example P0300 or P0171). Covers engine misfires, sensors, fuel mixture, emissions, and automatic transmission.",
+            "Kode paling sering muncul (misal P0300, P0171). Mencakup mesin pincang, sensor oksigen, campuran BBM, emisi, dan transmisi otomatis."
+        )
+    ),
+    DtcPrefixGuideItem(
+        prefix = "C",
+        name = localizedText(language, "Chassis (ABS & Steering)", "Rangka, Rem ABS & Kemudi (Chassis)"),
+        plainMeaning = localizedText(
+            language,
+            "Relates to wheel speed sensors, ABS braking, traction control, and electric power steering modules.",
+            "Berkaitan dengan sensor kecepatan roda, sistem rem ABS, kontrol traksi, atau power steering elektrik."
+        )
+    ),
+    DtcPrefixGuideItem(
+        prefix = "B",
+        name = localizedText(language, "Body (Cabin & Airbags)", "Bodi, Kabin & Airbag (Body)"),
+        plainMeaning = localizedText(
+            language,
+            "Covers airbags (SRS), climate control AC, central door locks, instrument cluster, and interior electronics.",
+            "Mencakup airbag (SRS), sistem AC kabin, pengunci pintu sentral, panel instrumen, dan kelistrikan bodi."
+        )
+    ),
+    DtcPrefixGuideItem(
+        prefix = "U",
+        name = localizedText(language, "Network (CAN Bus Wiring)", "Jaringan Kabel & Komunikasi (Network)"),
+        plainMeaning = localizedText(
+            language,
+            "Indicates two control modules lost communication (for example lost link to ABS or TCM), often due to weak battery or loose connectors.",
+            "Menandakan komunikasi antar komputer mobil terputus (sering dipicu aki lemah, sekring putus, atau soket kabel kendor)."
+        )
+    )
+)
+
+internal fun howToUseNormalRanges(language: AppLanguage): List<NormalRangeGuideItem> = listOf(
+    NormalRangeGuideItem(
+        id = "rpm",
+        label = localizedText(language, "Engine Idle Speed (RPM)", "Putaran Mesin Langsam (RPM)"),
+        normalRange = "650 - 950 RPM",
+        watchOut = localizedText(
+            language,
+            "Higher during cold start (1,200+ RPM) for the first minute. Unstable hunting while warm suggests dirty throttle body or vacuum leak.",
+            "Wajar lebih tinggi saat mesin dingin baru menyala. Jika naik-turun tidak stabil saat mesin hangat, cek throttle body atau kebocoran selang hisap."
+        )
+    ),
+    NormalRangeGuideItem(
+        id = "ect",
+        label = localizedText(language, "Coolant Temp (ECT)", "Suhu Air Radiator (ECT)"),
+        normalRange = "82 - 98 C",
+        watchOut = localizedText(
+            language,
+            "Should climb smoothly after starting and hold steady near 90 C. Reading above 105 C indicates cooling system trouble.",
+            "Harus naik bertahap setelah mesin menyala lalu stabil di kisaran 90 C. Di atas 105 C menandakan gejala overheat, segera cek kipas dan radiator."
+        )
+    ),
+    NormalRangeGuideItem(
+        id = "voltage",
+        label = localizedText(language, "Battery & Charging (Volt)", "Tegangan Aki & Alternator"),
+        normalRange = "13.5 - 14.6 V",
+        watchOut = localizedText(
+            language,
+            "Engine off (key ON) normally reads 12.2 - 12.6 V. With engine running it should stay between 13.5 - 14.6 V; lower means weak alternator charging.",
+            "Saat kontak ON (mesin mati) normalnya 12.2 - 12.6 V. Saat mesin hidup harus 13.5 - 14.6 V; di bawah itu pengisian dinamo amper lemah."
+        )
+    ),
+    NormalRangeGuideItem(
+        id = "fuel_trim",
+        label = localizedText(language, "Fuel Trim (STFT / LTFT)", "Koreksi BBM (STFT & LTFT)"),
+        normalRange = "-10% s/d +10%",
+        watchOut = localizedText(
+            language,
+            "Near 0% is ideal. Consistently above +12% means ECU is adding fuel (vacuum leak or weak fuel pump); below -12% means overly rich mixture.",
+            "Idealnya mendekati 0%. Jika terus di atas +12% (boros koreksi) berarti campuran terlalu kurus; di bawah -12% berarti terlalu kaya BBM."
+        )
+    ),
+    NormalRangeGuideItem(
+        id = "tps",
+        label = localizedText(language, "Throttle Position (TPS)", "Bukaan Gas (TPS)"),
+        normalRange = "0 - 100%",
+        watchOut = localizedText(
+            language,
+            "Usually sits around 10 - 15% at idle (relative TPS varies by car) and rises smoothly without dead spots when pressing the pedal.",
+            "Saat langsam umumnya terbaca sekitar 10 - 15% (tergantung tipe mobil) dan harus naik mulus tanpa tersendat saat pedal gas diinjak."
+        )
+    ),
+    NormalRangeGuideItem(
+        id = "map_maf",
+        label = localizedText(language, "Intake Air (MAP / MAF)", "Tekanan / Aliran Udara (MAP / MAF)"),
+        normalRange = "25 - 42 kPa idle",
+        watchOut = localizedText(
+            language,
+            "At warm idle, MAP normally stays around 25 - 42 kPa and rises toward atmospheric ~100 kPa under full throttle (non-turbo gasoline).",
+            "Saat langsam mesin bensin non-turbo, MAP stabil di 25 - 42 kPa lalu naik mendekati 100 kPa saat gas penuh."
+        )
+    )
+)
+
+internal fun howToUseGlossary(language: AppLanguage): List<GlossaryTermItem> = listOf(
+    GlossaryTermItem(
+        id = "ecu",
+        term = localizedText(language, "ECU / ECM (Engine Computer)", "ECU / ECM (Komputer Mesin)"),
+        meaning = localizedText(
+            language,
+            "The main engine control module that manages spark timing, fuel injection, idle speed, and emission checks.",
+            "Komputer utama yang mengatur pengapian, semprotan injektor BBM, putaran langsam, dan memantau sensor mesin."
+        )
+    ),
+    GlossaryTermItem(
+        id = "tcm",
+        term = localizedText(language, "TCM (Transmission Module)", "TCM (Komputer Transmisi Matic)"),
+        meaning = localizedText(
+            language,
+            "A dedicated control unit on many automatic/CVT/DCT vehicles that controls gear shifts and hydraulic pressure. Some cars merge it inside the ECM.",
+            "Modul terpisah pada banyak mobil matic/CVT yang mengatur perpindahan gigi dan tekanan oli transmisi. Pada sebagian mobil, fungsinya menyatu di ECM."
+        )
+    ),
+    GlossaryTermItem(
+        id = "pid",
+        term = localizedText(language, "PID (Live Sensor Channel)", "PID (Saluran Data Sensor)"),
+        meaning = localizedText(
+            language,
+            "Standardized ID codes (like 010C for RPM or 0105 for Coolant Temp) that let kiviTunerOBD request live values from the vehicle.",
+            "Nomor alamat data sensor (misalnya 010C untuk RPM atau 0105 untuk suhu radiator) agar aplikasi bisa membaca nilai langsung dari ECU."
+        )
+    ),
+    GlossaryTermItem(
+        id = "dtc_types",
+        term = localizedText(language, "Stored / Pending / Permanent DTC", "DTC Tersimpan / Tertunda / Permanen"),
+        meaning = localizedText(
+            language,
+            "Pending means a fault appeared once (no Check Engine light yet). Stored turns on the warning light. Permanent stays locked by the ECU until the repair passes self-tests.",
+            "Tertunda artinya gejala baru terdeteksi sekali (lampu mesin belum menyala). Tersimpan sudah menyalakan lampu indikator. Permanen baru hilang otomatis setelah kerusakan benar-benar sembuh."
+        )
+    ),
+    GlossaryTermItem(
+        id = "freeze_frame",
+        term = localizedText(language, "Freeze Frame Snapshot", "Freeze Frame (Rekaman Momen Error)"),
+        meaning = localizedText(
+            language,
+            "A snapshot saved by the ECU at the exact second a fault triggered (RPM, speed, coolant temp, and fuel trims) so mechanics know what the car was doing.",
+            "Foto kondisi mesin tepat di detik kode kerusakan muncul (berapa RPM, kecepatan, dan suhunya saat mogok/nyendat) untuk membantu analisa bengkel."
+        )
+    ),
+    GlossaryTermItem(
+        id = "readiness",
+        term = localizedText(language, "Readiness Monitors (Self-Test)", "Monitor Kesiapan (Uji Mandiri ECU)"),
+        meaning = localizedText(
+            language,
+            "Built-in self-checks (oxygen sensor, catalyst, EVAP) that turn 'Ready' after normal driving. Required for emission testing and useful after clearing codes.",
+            "Pengecekan otomatis oleh ECU (sensor O2, katalis, penguapan BBM) setelah mobil dipakai jalan. Berguna memastikan perbaikan berhasil dan siap uji emisi."
+        )
+    ),
+    GlossaryTermItem(
+        id = "simulator",
+        term = localizedText(language, "Built-In Offline Simulator", "Simulator Offline Bawaan"),
+        meaning = localizedText(
+            language,
+            "Test mode inside Settings -> Connection Diagnostics that plays realistic live car, JOBD, EV, and fault profiles without plugging into a real vehicle.",
+            "Mode latihan di Pengaturan -> Diagnostik Koneksi untuk mencoba Dashboard, Grafik, dan Scan DTC memakai data tiruan tanpa perlu alat adaptor."
+        )
+    )
+)
+
 internal fun howToUseVehicleGuides(language: AppLanguage): List<VehicleSupportGuideItem> = listOf(
     VehicleSupportGuideItem(
         id = "obd2_standard",
-        title = localizedText(language, "Passenger Cars (OBD-II / EOBD)", "Mobil Umum (OBD-II / EOBD)"),
+        title = localizedText(language, "Passenger Cars (2001+ / Modern)", "Mobil Penumpang Umum (2001+ / Modern)"),
         protocolBadge = "CAN / ISO 9141 / KWP / J1850",
-        adapterRequired = "ELM327 (BT / BLE / USB / Wi-Fi)",
+        adapterRequired = "ELM327 BT / BLE / USB / Wi-Fi",
         summary = localizedText(
             language,
-            "Most ~2001+ European/US/modern Asian vehicles. Works out-of-the-box using Standard OBD-II Auto (Modes 01-0A).",
-            "Umum pada mobil ~2001+ dan mobil modern. Langsung terbaca dengan profil Standar OBD-II Otomatis (Mode 01-0A)."
+            "Covers most petrol/diesel cars built from ~2001 onward (European, US, Korean, modern Japanese). Leave Vehicle Profile on 'Standard OBD-II Auto'.",
+            "Mencakup mayoritas mobil bensin/diesel tahun ~2001 ke atas (Toyota/Honda modern, Eropa, Amerika, Korea). Cukup pakai profil bawaan 'Standar OBD-II Otomatis'."
         )
     ),
     VehicleSupportGuideItem(
         id = "jobd_japan",
-        title = localizedText(language, "JOBD Japanese Cars (~2000-2013)", "JOBD Mobil Jepang (~2000-2013)"),
+        title = localizedText(language, "Indonesian / JDM Japanese Cars (~2000-2013)", "Mobil Jepang Pra-OBD2 (~2000-2013 / JOBD)"),
         protocolBadge = "K-Line KWP2000 / Mode 21",
-        adapterRequired = "ELM327 v1.5 (PIC18F25K80)",
+        adapterRequired = localizedText(language, "ELM327 v1.5 (PIC18F25K80 chip required)", "ELM327 v1.5 (Wajib chip PIC18F25K80 asli)"),
         summary = localizedText(
             language,
-            "Older JDM / Indonesian Toyota (Avanza/Innova/Vios), Daihatsu (Xenia/Terios), Suzuki, Honda & Nissan. Pick a JOBD profile to apply ATIB/ATIIA/ATSH init and Mode 21xx polling.",
-            "Untuk Toyota/Daihatsu, Suzuki, Honda, dan Nissan pra-OBD2 penuh di Indonesia. Pilih profil JOBD untuk init ATIB/ATIIA/ATSH otomatis & polling Mode 21xx."
+            "Avanza, Xenia, Innova, Vios, Rush/Terios, Swift, Jazz, and Livina from early 2000s. Switch Profile to matching JOBD Toyota/Daihatsu/Suzuki/Nissan.",
+            "Untuk Avanza/Xenia generasi awal, Innova, Vios, Terios, Swift, Jazz, dan Nissan lawas. Pindahkan Profil ke preset JOBD yang sesuai agar K-Line dan Mode 21 terbaca."
         )
     ),
     VehicleSupportGuideItem(
         id = "gm_aldl_blazer",
-        title = localizedText(language, "Opel Blazer & GM OBD-I", "Opel Blazer & GM OBD-I (Pra-OBD2)"),
+        title = localizedText(language, "Opel Blazer & GM OBD-I (12-Pin)", "Opel Blazer & GM OBD-I (Soket 12-Pin)"),
         protocolBadge = "GM ALDL 8192 baud + .ADX",
-        adapterRequired = localizedText(language, "USB FTDI ALDL Cable (No ELM327)", "Kabel USB FTDI ALDL (Bukan ELM327)"),
+        adapterRequired = localizedText(language, "USB FTDI ALDL Cable (No Bluetooth ELM327)", "Kabel USB FTDI ALDL (Tidak bisa pakai ELM327)"),
         summary = localizedText(
             language,
-            "Opel Blazer SOHC/DOHC 2.2L GM Delco ECMs do not use ELM327. Select 'Opel Blazer / GM ALDL 8192' + Raw FTDI USB mode, optionally import a TunerPro .adx file.",
-            "Opel Blazer SOHC/DOHC memakai ECM GM Delco 8192 baud. Pilih profil 'Opel Blazer / GM ALDL 8192', aktifkan mode Raw FTDI di USB OTG, dan opsional impor file .adx."
+            "Opel Blazer SOHC/DOHC 2.2L GM Delco ECMs do not speak ELM327. Select 'Opel Blazer / GM ALDL 8192' + Raw FTDI USB mode, optionally import a TunerPro .adx file.",
+            "Opel Blazer memakai komputer Delco 8192 baud. Gunakan kabel khusus USB FTDI ALDL lewat OTG, pilih profil Opel Blazer, aktifkan Raw FTDI di USB OTG, lalu opsional impor file .adx."
         )
     ),
     VehicleSupportGuideItem(
         id = "uds_ev",
-        title = localizedText(language, "Modern UDS, Hybrid & EV", "Mobil Modern, Hybrid & Listrik (EV)"),
-        protocolBadge = "ISO 14229 UDS / J1979-2/3 / OBDb",
-        adapterRequired = "CAN ELM327 / USB / BLE + OBDb JSON",
+        title = localizedText(language, "Modern UDS, Hybrid & Electric (EV)", "Mobil Modern, Hybrid & Listrik (EV)"),
+        protocolBadge = "ISO 14229 UDS / ZEVonUDS / OBDb JSON",
+        adapterRequired = "CAN ELM327 / USB / BLE + Optional OBDb",
         summary = localizedText(
             language,
-            "Reads 3-byte UDS DTCs (0x19), extended DIDs (0x22) for HV Battery SoC, SoH, Pack Voltage, Current, Cell Min/Max, plus imported OBDb signalsets/v3 JSON profiles.",
-            "Membaca DTC UDS 3-byte (0x19), DID (0x22) baterai HV EV (SoC, SoH, Tegangan, Arus, Suhu, Sel Min/Maks), serta mendukung impor profil JSON komunitas OBDb."
+            "Reads 3-byte UDS DTCs and EV HV Battery DIDs (State of Charge, Health, Pack Volts/Current, Cell Min/Max). Supports importing community OBDb JSON files.",
+            "Membaca kode error UDS modern serta data baterai mobil listrik EV (SoC, SoH, Tegangan, Arus, Sel Min/Maks) dan mendukung impor file profil komunitas OBDb JSON."
         )
     ),
     VehicleSupportGuideItem(
         id = "motorcycles",
-        title = localizedText(language, "Motorcycles (Euro 5+ & K-Line)", "Sepeda Motor (Euro 5+ & Injeksi Lama)"),
+        title = localizedText(language, "Motorcycles (Euro 5+ & Injection)", "Sepeda Motor Injeksi (Euro 5+ & K-Line)"),
         protocolBadge = "ISO 19689 6-Pin / KWP2000",
-        adapterRequired = localizedText(language, "3/4/6-Pin Breakout + ELM327 / USB KKL", "Kabel Soket Motor 3/4/6-Pin + ELM327 / USB KKL"),
+        adapterRequired = localizedText(language, "Moto 3/4/6-Pin Adapter Cable + ELM327 / USB KKL", "Kabel Soket Motor 3/4/6-Pin + ELM327 / USB KKL"),
         summary = localizedText(
             language,
-            "Euro 5+ bikes (Honda, Yamaha, Suzuki, Kawasaki, KTM) connect cleanly via 6-pin ISO 19689 -> ELM327; older K-Line bikes use Direct USB KKL (10400 baud fast-init).",
-            "Motor Euro 5+ terhubung memakai kabel 6-pin ISO 19689 -> ELM327; motor K-Line lebih tua memakai mode USB K-Line Langsung (10400 baud fast-init)."
+            "Euro 5+ motorcycles (Honda, Yamaha, Suzuki, Kawasaki, KTM) connect through a 6-pin ISO 19689 adapter cable + ELM327; older K-Line bikes use Direct USB KKL.",
+            "Motor Euro 5+ memakai kabel konverter 6-pin ke ELM327; motor injeksi generasi lama memakai kabel USB K-Line langsung (mode USB KKL 10400 baud)."
         )
     ),
     VehicleSupportGuideItem(
         id = "j1939_doip",
-        title = localizedText(language, "Heavy-Duty Trucks & DoIP Ethernet", "Truk/Diesel Berat (J1939) & DoIP Modern"),
+        title = localizedText(language, "Heavy-Duty Trucks & DoIP Ethernet", "Truk/Bus Diesel (J1939) & DoIP 2020+"),
         protocolBadge = "SAE J1939-73 / ISO 13400 DoIP",
-        adapterRequired = "ELM327 (J1939) or LAN / USB Ethernet (DoIP)",
+        adapterRequired = "ELM327 (J1939) or ENET / Wi-Fi DoIP",
         summary = localizedText(
             language,
-            "Commercial diesels decode J1939 PGN telemetry (RPM, Oil/Boost Pressure, 24V) & DM1/DM2 SPN/FMI faults. 2020+ DoIP vehicles connect over Wi-Fi/ENET UDP/TCP port 13400.",
-            "Truk/bus komersial membaca PGN J1939 (RPM, Oli, Turbo, 24V) & kode DM1/DM2 SPN/FMI. Mobil DoIP 2020+ terhubung lewat Wi-Fi/ENET port 13400."
+            "Decodes commercial diesel J1939 PGN telemetry (Oil/Boost pressure, 24V system) and SPN/FMI faults. 2020+ DoIP cars connect over Wi-Fi/ENET port 13400.",
+            "Untuk truk/bus komersial J1939 (tekanan oli, turbo, aki 24V, kode SPN/FMI). Mobil terbaru berbasis DoIP (2020+) terhubung lewat jaringan Wi-Fi/kabel ENET port 13400."
         )
     )
 )
@@ -179,62 +377,62 @@ internal fun howToUseVehicleGuides(language: AppLanguage): List<VehicleSupportGu
 internal fun howToUseFeatures(language: AppLanguage): List<FeatureGuideItem> = listOf(
     FeatureGuideItem(
         id = "dashboard",
-        title = localizedText(language, "Dashboard (Home)", "Dashboard (Beranda)"),
-        badge = "RPM / Sensor",
+        title = localizedText(language, "Dashboard (Home Screen)", "Dashboard (Layar Utama)"),
+        badge = localizedText(language, "At a Glance", "Ringkasan Cepat"),
         description = localizedText(
             language,
-            "Displays the glowing 0-8k tachometer needle with speed, coolant temp (ECT), intake air (IAT), battery voltage, short/long fuel trims, MAP, MAF, TPS, and quick vehicle & DTC status cards.",
-            "Menampilkan jarum tachometer 0-8 rb RPM beserta kecepatan, suhu air radiator (ECT), udara masuk (IAT), tegangan aki, koreksi BBM (STFT/LTFT), MAP, MAF, TPS, serta ringkasan kendaraan dan DTC."
+            "Shows live engine RPM tachometer, vehicle speed, coolant temp (ECT), intake air temp (IAT), battery voltage, fuel trims (STFT/LTFT), MAP/MAF/TPS mini trends, and quick alerts if DTCs exist.",
+            "Menampilkan jarum RPM, kecepatan, suhu air radiator (ECT), suhu udara (IAT), voltase aki, koreksi BBM, grafik mini sensor, serta kartu pengingat status error DTC."
         )
     ),
     FeatureGuideItem(
         id = "live_data",
         title = "Live Data",
-        badge = "List / Graph / Dial",
+        badge = localizedText(language, "List / Graph / Dial", "Daftar / Grafik / Dial"),
         description = localizedText(
             language,
-            "Shows every PID supported by your ECU in 4 views: List (with Min/Avg/Max and sparklines), multi-line Graph, Arc/Bar Gauges, and SQLite Record. Includes search, category filter, and PID pinning for faster polling.",
-            "Menampilkan semua PID yang didukung ECU dalam 4 mode: Daftar (Min/Rata/Maks & grafik mini), Grafik multi-garis, Dial Busur/Batang, dan Rekam SQLite. Dilengkapi cari PID, filter kategori, dan sematkan PID."
+            "Browse every sensor in List mode (with Min/Avg/Max & sparklines), watch the multi-channel Oscilloscope Graph (Split or Overlay, Smooth or Sharp, 15s/30s/60s/All zoom + drag to inspect), switch to Dial Gauges, or Record drives.",
+            "Pantau semua sensor dalam mode Daftar (Min/Rata/Maks), Grafik Osiloskop (Pisah Lajur atau Gabung, Halus atau Lancip, zoom waktu 15d/30d/60d/Semua + geser untuk inspeksi), Dial Bulat/Batang, atau Rekam perjalanan."
         )
     ),
     FeatureGuideItem(
         id = "diagnostics",
-        title = localizedText(language, "Diagnostics (Modes 01-0A)", "Diagnostik (Mode 01-0A)"),
-        badge = "DTC / Emission",
+        title = localizedText(language, "Diagnostics (Engine & TCM)", "Diagnostik (Mesin & Transmisi TCM)"),
+        badge = localizedText(language, "DTC / Readiness", "Error & Kesiapan"),
         description = localizedText(
             language,
-            "Read Stored (03), Pending (07), and Permanent (0A) trouble codes, erase codes (04), inspect Freeze Frame (02), Readiness Monitors (0101/0141), CAN On-Board Tests (06), Legacy O2 Tests (05), Share Reports, and browse Scan History.",
-            "Membaca DTC Tersimpan (03), Tertunda (07), dan Permanen (0A), hapus DTC (04), melihat Freeze Frame (02), Monitor Kesiapan Emisi (0101/0141), Uji On-Board CAN (06), Uji O2 non-CAN (05), Bagikan Laporan, dan Riwayat Scan."
+            "Scan Stored (03), Pending (07), and Permanent (0A) trouble codes, run Read-Only CAN Transmission (TCM) Scan, inspect Freeze Frame (02), check Readiness (01) and On-Board Mode 06/05 tests, clear codes (04), and share reports.",
+            "Pindai kode error Mesin (Tersimpan/Tertunda/Permanen), Pindai Transmisi Otomatis (TCM baca-saja), buka Freeze Frame (02), cek Monitor Kesiapan & Mode 06/05, hapus kode error (04), serta ekspor laporan teks."
         )
     ),
     FeatureGuideItem(
         id = "vehicle",
         title = localizedText(language, "Vehicle Garage & ECU Info", "Garasi Kendaraan & Info ECU"),
-        badge = "VIN / Mode 09",
+        badge = localizedText(language, "VIN / Mode 09", "Profil & Nomor Rangka"),
         description = localizedText(
             language,
-            "Store multiple vehicle profiles offline, read Mode 09 VIN, Calibration ID, CVN, ECU Name, IPT counters, OBD standard (011C), fuel type (0151), and decode ISO 3779 VIN year and manufacturer offline.",
-            "Menyimpan profil kendaraan secara offline, membaca Mode 09 VIN, Calibration ID, CVN, Nama ECU, IPT, standar OBD (011C), bahan bakar (0151), serta membaca tahun dan merek dari VIN secara offline."
+            "Save profiles for each car you own, read ECU VIN, Calibration ID, CVN, ECU Name, and automatically decode vehicle model year and manufacturer from the VIN offline.",
+            "Simpan daftar mobil/motor Anda, baca nomor rangka (VIN), Calibration ID, CVN, Nama ECU langsung dari mobil, serta terjemahkan tahun pembuatan dan merek VIN secara offline."
         )
     ),
     FeatureGuideItem(
         id = "settings",
-        title = localizedText(language, "Settings, Anti-Bloat & Protocols", "Pengaturan, Anti-Bloat & Protokol"),
-        badge = "SQLite v3",
+        title = localizedText(language, "Settings, Protocol Profiles & App Updates", "Pengaturan, Profil Protokol & Pembaruan Aplikasi"),
+        badge = localizedText(language, "Config & Updater", "Setelan & Update"),
         description = localizedText(
             language,
-            "Select Vehicle & Protocol Profiles (OBD-II, JOBD, UDS/EV, GM ALDL, J1939, DoIP), import .adx or OBDb JSON definitions, tune polling speed, switch Language (EN/ID saved in SQLite), and compact SQLite WAL storage anytime.",
-            "Pilih Profil Kendaraan & Protokol (OBD-II, JOBD, UDS/EV, GM ALDL, J1939, DoIP), impor definisi .adx / OBDb JSON, atur polling, ganti Bahasa (EN/ID tersimpan permanen di SQLite), serta padatkan SQLite anti-bloat."
+            "Connect Bluetooth/USB/Wi-Fi adapters, choose Vehicle & Protocol Profiles, import .adx or OBDb JSON custom sensors, set units & language (EN/ID), compact SQLite storage, and install verified GitHub updates directly in-app.",
+            "Hubungkan adaptor Bluetooth/USB/Wi-Fi, ganti Profil Mobil/Protokol, impor sensor tambahan (.adx / OBDb JSON), atur satuan (°C/km/h), rapikan memori SQLite, dan cek update resmi lewat GitHub."
         )
     ),
     FeatureGuideItem(
         id = "connection_diag",
         title = localizedText(language, "Connection Diagnostics & Simulator", "Diagnostik Koneksi & Simulator"),
-        badge = "ATQQ / Demo",
+        badge = localizedText(language, "Test & Demo", "Cek Alat & Latihan"),
         description = localizedText(
             language,
-            "Adapter Check verifies firmware, Pin-16 voltage, active ECU protocol, AT command latency, and ATQQ clone detection. Includes 10 offline simulators covering CAN, JOBD K-Line, EV ZEVonUDS, Opel Blazer ALDL, Truck J1939, and DoIP Ethernet.",
-            "Cek Adaptor menampilkan firmware, tegangan Pin-16, protokol aktif, jejak latensi AT, dan deteksi kloningan ATQQ. Dilengkapi 10 profil simulator offline termasuk JOBD, Mobil Listrik EV, Opel Blazer ALDL, Truk J1939, dan DoIP."
+            "Tests whether your ELM327 dongle is genuine or a slow clone, measures command latency, displays Pin-16 battery voltage, and lets beginners practice safely using 10 realistic offline vehicle simulators.",
+            "Mengecek keaslian chip ELM327 vs kloningan, melihat voltase soket Pin-16, mengukur kecepatan respons alat, serta menyediakan 10 simulator offline untuk latihan pemula."
         )
     )
 )
@@ -244,29 +442,31 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
         number = "01",
         title = localizedText(
             language,
-            "Locate & Plug In OBD-II Port",
-            "Temukan & Pasang Port OBD-II"
+            "Plug Adapter Into the OBD-II Socket",
+            "Colokkan Adaptor ke Soket OBD-II Mobil"
         ),
         summary = localizedText(
             language,
-            "Insert your ELM327 adapter firmly into the 16-pin J1962 connector under the driver-side dashboard.",
-            "Colokkan adaptor ELM327 secara pas ke konektor OBD-II 16-pin di bawah dasbor sisi pengemudi."
+            "Find the 16-pin diagnostic socket under the dashboard on the driver side, then push the adapter in firmly until it seats.",
+            "Cari colokan soket 16 lubang berbentuk trapesium di bawah setir/dasbor sisi pengemudi, lalu tancapkan adaptor ELM327 sampai pas."
         ),
         bullets = if (language == AppLanguage.INDONESIAN) {
             listOf(
-                "Umumnya berada dekat kolom kemudi, kotak sekring, atau di balik penutup konsol bawah.",
-                "Pastikan LED daya pada adaptor menyala (Pin 16 menyuplai daya baterai 12V)."
+                "Biasanya terletak di atas pedal, di bawah tutup sekring bawah setir, atau di dekat konsol tengah.",
+                "Periksa lampu indikator daya pada adaptor: jika menyala, soket mobil sudah mengalirkan listrik aki 12V.",
+                "Untuk mobil Opel Blazer lawas atau motor, gunakan kabel konverter khusus sesuai panduan di tab Kendaraan."
             )
         } else {
             listOf(
-                "Usually found near the steering column, fuse cover, or lower center console.",
-                "Verify the adapter power LED turns on (Pin 16 supplies 12V battery power)."
+                "Look just above the pedals, inside the lower fuse cover, or near the lower center console.",
+                "Check that the adapter LED lights up, confirming Pin 16 has 12V battery power.",
+                "For Opel Blazer GM ALDL or motorcycles, use the dedicated adapter cable listed in the Vehicles tab."
             )
         },
         tip = localizedText(
             language,
-            "No physical adapter yet? Try the built-in Protocol Simulator in Connection Diagnostics.",
-            "Belum punya adaptor fisik? Gunakan Simulator Protokol bawaan di Diagnostik Koneksi."
+            "Do not own an adapter yet? Open Settings -> Connection Diagnostics -> Simulator to explore every screen offline.",
+            "Belum punya adaptor ELM327? Buka Pengaturan -> Diagnostik Koneksi -> Simulator untuk mencoba seluruh fitur aplikasi tanpa alat."
         ),
         illustration = HowToIllustrationKind.OBD_PORT
     ),
@@ -274,29 +474,29 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
         number = "02",
         title = localizedText(
             language,
-            "Turn Ignition to ON (KOEO / Engine Running)",
+            "Switch Ignition Key to ON",
             "Putar Kunci Kontak ke Posisi ON"
         ),
         summary = localizedText(
             language,
-            "Wake up the vehicle ECU bus before connecting so kiviTunerOBD can detect your protocol.",
-            "Aktifkan ECU kendaraan terlebih dahulu agar kiviTunerOBD dapat mendeteksi protokol bus mobil."
+            "Power up the car's engine computer (ECU) before tapping Connect so the phone can detect the communication bus.",
+            "Aktifkan kelistrikan komputer mobil (ECU) terlebih dahulu agar aplikasi bisa mendeteksi sinyal kendaraan."
         ),
         bullets = if (language == AppLanguage.INDONESIAN) {
             listOf(
-                "Posisi ON (kunci kontak aktif / tombol Start tanpa injak rem) sudah cukup untuk membaca kode DTC.",
-                "Nyalakan mesin kendaraan jika ingin memantau RPM, aliran udara MAF, dan sensor dinamis."
+                "Kunci putar biasa: putar sampai posisi ON (semua lampu indikator speedometer menyala, bukan sekadar ACC).",
+                "Tombol Start/Stop: tekan tombol 2 kali TANPA menginjak pedal rem (mode ON) untuk baca kode error; atau nyalakan mesin untuk lihat RPM & suhu bergerak."
             )
         } else {
             listOf(
-                "Ignition ON (dashboard lights on, engine off) is sufficient for reading trouble codes and readiness.",
-                "Start the engine to observe live RPM, MAF airflow, fuel trims, and charging voltage."
+                "Traditional key: turn to ON so all dashboard warning lights turn on (ACC alone will not power the ECU).",
+                "Push-button Start/Stop: press Start twice WITHOUT stepping on the brake for fault scanning, or start the engine to watch live sensors."
             )
         },
         tip = localizedText(
             language,
-            "ACC mode alone rarely powers the engine ECU; always switch to ON.",
-            "Posisi ACC saja umumnya belum menyalakan ECU mesin; pastikan sudah di posisi ON."
+            "To clear trouble codes safely, keep ignition ON with the engine turned OFF.",
+            "Saat ingin menghapus kode error (Clear DTC), pastikan posisi kunci kontak ON tetapi mesin dalam keadaan mati."
         ),
         illustration = HowToIllustrationKind.IGNITION_ON
     ),
@@ -304,61 +504,63 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
         number = "03",
         title = localizedText(
             language,
-            "Pick Your Vehicle Protocol & Connect",
-            "Pilih Profil Kendaraan & Hubungkan Adaptor"
+            "Pair Phone & Connect in Settings",
+            "Hubungkan Adaptor ke HP Lewat Pengaturan"
         ),
         summary = localizedText(
             language,
-            "Choose OBD-II, JOBD, UDS/EV, J1939, Opel Blazer ALDL, or DoIP under Settings -> Vehicle & Protocol Profile, then pair Bluetooth, USB OTG, or Wi-Fi/DoIP.",
-            "Pilih profil OBD-II, JOBD, UDS/EV, J1939, Opel Blazer ALDL, atau DoIP di Pengaturan -> Profil Kendaraan & Protokol, lalu sambungkan Bluetooth, USB OTG, atau Wi-Fi/DoIP."
+            "Pair your adapter in phone Bluetooth settings (PIN is usually 1234 or 0000), then open Settings in kiviTunerOBD and select Connect.",
+            "Jika memakai Bluetooth biasa, pasangkan dulu lewat Bluetooth HP (PIN umum 1234 atau 0000), lalu buka menu Pengaturan di aplikasi untuk menyambungkan."
         ),
         bullets = if (language == AppLanguage.INDONESIAN) {
             listOf(
-                "ELM327 BT / BLE / Wi-Fi: cocok untuk mobil OBD-II, JOBD (v1.5 PIC18F25K80), EV/UDS, Motor Euro 5 (6-pin) & Truk J1939.",
-                "USB FTDI Raw (ALDL 8192 / KKL): khusus Opel Blazer, mobil pra-OBD2, & motor K-Line (bukan lewat ELM327).",
-                "DoIP Ethernet/Wi-Fi: pindai UDP/TCP port 13400 untuk mobil generasi terbaru."
+                "Mobil modern 2005+: biarkan Profil Kendaraan pada 'Standar OBD-II Otomatis'.",
+                "Mobil Jepang 2000-2013 (Avanza/Innova/Xenia/Vios/Swift awal): ubah Profil Protokol ke JOBD yang sesuai.",
+                "Izinkan akses Bluetooth / Perangkat Terdekat / Lokasi agar Android dapat memindai adaptor BT atau BLE."
             )
         } else {
             listOf(
-                "ELM327 BT / BLE / Wi-Fi: works for OBD-II cars, JOBD (use PIC18F25K80 v1.5), EV/UDS, Euro 5 Bikes & J1939 Trucks.",
-                "USB FTDI Raw (ALDL 8192 / KKL): required for Opel Blazer GM ALDL and non-OBD2 K-Line cables.",
-                "DoIP Ethernet/Wi-Fi: connects via UDP/TCP port 13400 for modern Ethernet gateways."
+                "Modern 2005+ cars: leave Vehicle & Protocol Profile on 'Standard OBD-II Auto'.",
+                "2000-2013 Japanese JOBD cars: pick the matching JOBD preset under Settings -> Vehicle & Protocol Profile.",
+                "Grant Bluetooth / Nearby Devices permission on Android when prompted so pairing succeeds."
             )
         },
         tip = localizedText(
             language,
-            "No cable handy? Open Connection Diagnostics to test all 10 vehicle simulators offline.",
-            "Belum ada kabel? Buka Diagnostik Koneksi untuk menguji semua 10 simulator kendaraan secara offline."
+            "Status badge at the top bar turns green ('Connected') as soon as the ECU replies.",
+            "Status di bagian atas layar akan berubah hijau ('Terhubung') begitu komputer mobil merespons."
         ),
-        illustration = HowToIllustrationKind.MULTI_PROTOCOL_ADAPTERS
+        illustration = HowToIllustrationKind.ADAPTER_CONNECT
     ),
     HowToStepSpec(
         number = "04",
         title = localizedText(
             language,
-            "Monitor Dashboard & Live Data",
-            "Pantau Dashboard & Live Data"
+            "Monitor Dashboard & Live Data Graph",
+            "Pantau Angka Mesin & Grafik Osiloskop"
         ),
         summary = localizedText(
             language,
-            "Watch real-time tachometer RPM, ECT, IAT, voltage, fuel trims, and custom sensor graphs.",
-            "Lihat RPM tachometer real-time, suhu ECT, IAT, tegangan aki, koreksi BBM, serta grafik sensor."
+            "Watch RPM, coolant temp, and charging voltage on Dashboard, or switch to Live Data for full sensor lists, gauges, and smooth charts.",
+            "Lihat RPM, suhu air radiator (ECT), dan voltase aki di Dashboard, atau buka tab Live Data untuk melihat semua sensor, dial bulat, dan grafik real-time."
         ),
         bullets = if (language == AppLanguage.INDONESIAN) {
             listOf(
-                "Tab Dashboard menampilkan indikator utama dan kartu sensor yang disesuaikan otomatis.",
-                "Tab Live Data menyediakan mode Daftar, Grafik, Dial Gauge, dan pencarian cepat PID (ketuk untuk pin)."
+                "Ketuk 2-4 sensor favorit di mode Daftar (agar tersorot/pin), lalu pindah ke tab Grafik supaya pembacaannya jauh lebih cepat.",
+                "Di Grafik Telemetri, pilih 'Pisah Lajur' atau 'Gabung', gaya garis 'Halus' / 'Lancip', dan atur rentang waktu 15d / 30d / 60d / Semua.",
+                "Geser jari di atas grafik kapan saja untuk melihat angka asli ECU di detik tertentu."
             )
         } else {
             listOf(
-                "The Dashboard tab displays the tachometer, voltage, fuel trims, and coolant/intake cards.",
-                "Live Data supports List, Graph, and Gauge modes with PID search, category filter, and pin focus."
+                "Tap 2-4 sensors in List view to pin them, then switch to Graph mode for faster polling updates on those channels.",
+                "Inside Telemetry Oscilloscope, pick Split Lanes or Overlay, Smooth or Sharp trace, and 15s / 30s / 60s / All time zoom.",
+                "Drag your finger horizontally across any plot to inspect exact raw ECU readings at any past timestamp."
             )
         },
         tip = localizedText(
             language,
-            "Pin 2-4 priority sensors in Live Data so polling updates faster for those gauges.",
-            "Sematkan (pin) 2-4 sensor prioritas di Live Data agar pembaruan datanya lebih cepat."
+            "Tap the 'Reset Live' pill after inspecting to resume following real-time values.",
+            "Ketuk grafik atau tombol 'Kembali Live' selesai mengecek untuk kembali mengikuti data terbaru."
         ),
         illustration = HowToIllustrationKind.LIVE_DASHBOARD
     ),
@@ -366,31 +568,31 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
         number = "05",
         title = localizedText(
             language,
-            "Scan & Clear Trouble Codes (DTC)",
-            "Pindai & Hapus Kode Kerusakan (DTC)"
+            "Scan Engine & Transmission (TCM) Faults",
+            "Cek Kode Error Mesin & Transmisi (TCM)"
         ),
         summary = localizedText(
             language,
-            "Read Stored (Mode 03), Pending (Mode 07), and Permanent (Mode 0A) fault codes across ECUs.",
-            "Baca kode kesalahan Tersimpan (Mode 03), Tertunda (Mode 07), dan Permanen (Mode 0A) dari semua ECU."
+            "Open the Diagnostics tab to scan Check Engine trouble codes, Freeze Frame conditions, and Read-Only CAN Transmission (TCM) faults.",
+            "Buka tab Diagnostik untuk mencari penyebab lampu Check Engine menyala, melihat kondisi mesin saat error terjadi, serta memindai modul transmisi matic (TCM)."
         ),
         bullets = if (language == AppLanguage.INDONESIAN) {
             listOf(
-                "Gunakan Freeze Frame (Mode 02) untuk melihat kondisi mesin saat kode error tercatat.",
-                "Periksa Readiness Monitor (Mode 01) serta Mode 06 / Mode 05 sebelum uji emisi.",
-                "Gunakan Hapus DTC (Mode 04) hanya setelah perbaikan selesai dan mesin tidak menyala penuh (KOEO)."
+                "Mulai dengan 'Pindai Semua Error' untuk melihat kode Tersimpan, Tertunda, dan Permanen beserta penjelasan bahasa awam.",
+                "Gunakan 'Transmisi (TCM)' untuk memeriksa error transmisi CAN secara baca-saja yang aman (jika mobil mendukung modul TCM terpisah).",
+                "Catat atau bagikan kode sebelum menekan 'Hapus DTC'. Menghapus kode tidak memperbaiki komponen yang rusak."
             )
         } else {
             listOf(
-                "Open Freeze Frame (Mode 02) to inspect engine conditions captured when the fault appeared.",
-                "Check Readiness Monitor (Mode 01), Mode 06, and Mode 05 to confirm emission monitor status.",
-                "Run Clear DTCs (Mode 04) with ignition ON and engine off after completing repairs."
+                "Tap 'Run Full Scan' to inspect Stored, Pending, and Permanent codes with plain fault descriptions.",
+                "Tap 'Transmission (TCM)' for a safe read-only CAN probe of separate automatic gearbox faults where supported.",
+                "Always save or share fault reports before tapping Clear DTCs. Erasing codes will not fix broken parts."
             )
         },
         tip = localizedText(
             language,
-            "Permanent DTCs (Mode 0A) cannot be erased manually; the ECU clears them after verified drive cycles.",
-            "Kode DTC Permanen (Mode 0A) tidak bisa dihapus paksa; ECU menghapusnya otomatis setelah siklus berkendara normal."
+            "Check the Glossary & Ranges tab here to understand P, C, B, U code letters in seconds.",
+            "Buka tab Kamus & Normal di halaman ini jika ingin tahu arti huruf awal kode P, C, B, U."
         ),
         illustration = HowToIllustrationKind.DTC_DIAGNOSTICS
     ),
@@ -398,29 +600,31 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
         number = "06",
         title = localizedText(
             language,
-            "Record, Replay & Share Reports",
-            "Rekam, Putar Ulang & Bagikan Laporan"
+            "Record Drives, Share Reports & Update App",
+            "Rekam Perjalanan, Bagikan & Cek Update"
         ),
         summary = localizedText(
             language,
-            "Save live telemetry runs to local SQLite storage, replay graphs, or export CSV & text reports.",
-            "Simpan rekaman sensor ke SQLite lokal, putar ulang grafik perjalanan, atau ekspor CSV & laporan teks."
+            "Save driving telemetry to offline SQLite storage, play back recorded trips, export CSV for mechanics, and update kiviTunerOBD directly in Settings.",
+            "Simpan data perjalanan ke memori HP secara offline, putar ulang grafiknya kapan saja, ekspor ke CSV/teks untuk mekanik, dan perbarui aplikasi langsung dari Pengaturan."
         ),
         bullets = if (language == AppLanguage.INDONESIAN) {
             listOf(
-                "Buka Live Data -> Rekam untuk menyimpan log perjalanan lengkap ke database offline.",
-                "Buka Diagnostik -> Riwayat Scan untuk meninjau DTC lama, memutar ulang, atau mengekspor CSV."
+                "Buka Live Data -> Rekam untuk menyimpan grafik perjalanan ke database SQLite lokal (anti-bengkak otomatis).",
+                "Buka Diagnostik -> Riwayat Scan untuk memutar ulang grafik rekaman atau mengekspor file CSV.",
+                "Buka Pengaturan -> Pembaruan Aplikasi untuk mengecek dan memasang versi resmi terbaru dari GitHub."
             )
         } else {
             listOf(
-                "Switch to Live Data -> Record to log aligned multi-PID telemetry frames offline.",
-                "Visit Diagnostics -> Scan History to review past scans, play back drives, or export CSV files."
+                "Open Live Data -> Record to log multi-sensor trips to local SQLite storage with automatic bloat limits.",
+                "Visit Diagnostics -> Scan History to play back past drives or export aligned CSV logs.",
+                "Check Settings -> App Updates anytime to download and install verified official GitHub releases."
             )
         },
         tip = localizedText(
             language,
-            "Configure auto-retention (30 days / 90 days / 50 sessions) anytime in Settings -> Storage.",
-            "Atur pembersihan otomatis (30 hari / 90 hari / 50 sesi) kapan saja di Pengaturan -> Penyimpanan."
+            "If you record many long drives, keep retention at 50 sessions or tap Compact SQLite in Settings -> Storage.",
+            "Jika sering merekam perjalanan jauh, gunakan batas simpan 50 sesi atau tekan 'Padatkan SQLite' di Pengaturan -> Penyimpanan."
         ),
         illustration = HowToIllustrationKind.RECORD_EXPORT
     )
@@ -428,16 +632,42 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
 
 internal fun howToUseTroubleshooting(language: AppLanguage): List<TroubleshootingGuideItem> = listOf(
     TroubleshootingGuideItem(
-        id = "no_data",
+        id = "bt_pairing",
         title = localizedText(
             language,
-            "JOBD or older car returns NO DATA",
-            "Mobil JOBD / mobil tua menampilkan NO DATA"
+            "Adapter LED is off or Bluetooth won't pair",
+            "Lampu adaptor mati atau Bluetooth gagal terhubung ke HP"
         ),
         solution = localizedText(
             language,
-            "Ensure ignition is fully ON (not ACC). For Japanese JOBD models (Toyota/Daihatsu/Suzuki/Nissan), switch Settings -> Vehicle & Protocol Profile to the matching JOBD preset (uses ATIB96/ATIIA13/ATSH init & Mode 21). Use a genuine PIC18F25K80 ELM327 v1.5 rather than stripped v2.1 clones.",
-            "Pastikan kunci kontak ON penuh. Untuk mobil Jepang JOBD (Toyota/Daihatsu/Suzuki/Nissan), pilih preset JOBD di Pengaturan -> Profil Kendaraan & Protokol agar init ATIB/ATIIA/ATSH dan Mode 21 aktif. Disarankan memakai adaptor ELM327 v1.5 chip PIC18F25K80, hindari clone murah v2.1."
+            "Push the dongle firmly all the way into the 16-pin socket (a blown cigarette-lighter/OBD fuse can also cut Pin 16 power). Pair first in Android Bluetooth settings using PIN 1234 or 0000, and make sure Nearby Devices / Bluetooth permission is allowed for kiviTunerOBD.",
+            "Pastikan adaptor ditancapkan penuh ke soket 16-pin (jika lampu tetap mati total, cek sekring OBD/pemantik rokok mobil yang mungkin putus). Pasangkan dulu di Setelan Bluetooth HP dengan PIN 1234 atau 0000, lalu pastikan izin Perangkat Terdekat / Lokasi untuk aplikasi aktif."
+        )
+    ),
+    TroubleshootingGuideItem(
+        id = "no_data",
+        title = localizedText(
+            language,
+            "Adapter connects, but shows NO DATA or cannot read ECU",
+            "Adaptor sudah tersambung, tetapi muncul NO DATA / ECU tidak terbaca"
+        ),
+        solution = localizedText(
+            language,
+            "Switch ignition all the way to ON (dashboard lights on, not ACC). For Indonesian / JDM Japanese cars (~2000-2013), change Settings -> Vehicle & Protocol Profile from Auto to the matching JOBD preset. Use a real ELM327 v1.5 (PIC18F25K80 chip) rather than cheap stripped v2.1 clones.",
+            "Pastikan kunci kontak di posisi ON penuh (lampu indikator nyala, bukan ACC). Untuk mobil Jepang tahun ~2000-2013 (Avanza/Innova/Xenia/Vios/Swift awal), ganti Profil Protokol ke preset JOBD yang cocok. Gunakan ELM327 v1.5 chip PIC18F25K80 dan hindari kloningan murah v2.1."
+        )
+    ),
+    TroubleshootingGuideItem(
+        id = "tcm_no_response",
+        title = localizedText(
+            language,
+            "Transmission (TCM) scan shows 'No TCM Response'",
+            "Mengapa pindai Transmisi (TCM) menampilkan 'Tidak Ada Respons TCM'?"
+        ),
+        solution = localizedText(
+            language,
+            "This is normal on many vehicles. Physical TCM scan checks standard CAN addresses (7E1/7E9 or 18DA18F1). Many automatic cars place gearbox fault codes inside the main ECM (7E8), manual cars do not have a TCM, and some manufacturers use non-standard CAN headers, dual-wire MS-CAN, or a Security Gateway (SGW).",
+            "Hal ini wajar pada banyak mobil. Pindai TCM fisik memeriksa alamat standar CAN (7E1/7E9 atau 18DA18F1). Banyak mobil matic menggabungkan kode error transmisi ke dalam ECM utama (7E8), mobil manual tidak memiliki modul TCM, atau pabrikan memakai alamat khusus / Security Gateway (SGW)."
         )
     ),
     TroubleshootingGuideItem(
@@ -449,39 +679,51 @@ internal fun howToUseTroubleshooting(language: AppLanguage): List<Troubleshootin
         ),
         solution = localizedText(
             language,
-            "Generic Bluetooth/Wi-Fi ELM327 dongles cannot speak 8192 baud ALDL. Connect a USB FTDI ALDL 8192 baud cable via USB OTG, open Settings -> Vehicle & Protocol Profile -> Opel Blazer / GM ALDL 8192 (optionally import your .adx file), then open Settings -> USB OTG -> Raw FTDI (ALDL / KKL) and tap Connect.",
-            "Dongle ELM327 biasa tidak bisa membaca protokol 8192 baud ALDL. Gunakan kabel USB FTDI ALDL via OTG, pilih Profil Opel Blazer / GM ALDL 8192 (dan opsional impor file .adx), lalu di Pengaturan -> USB OTG pilih mode Raw FTDI (ALDL / KKL) -> 8192 baud dan hubungkan."
+            "Bluetooth or Wi-Fi ELM327 dongles cannot read 8192 baud ALDL. Connect a USB FTDI ALDL 8192 baud cable via USB OTG, open Settings -> Vehicle & Protocol Profile -> Opel Blazer / GM ALDL 8192 (optionally import your .adx file), then open Settings -> USB OTG -> Raw FTDI (ALDL / KKL) and tap Connect.",
+            "Dongle ELM327 Bluetooth/Wi-Fi tidak mendukung protokol ALDL 8192 baud. Gunakan kabel USB FTDI ALDL lewat adapter OTG, pilih Profil Opel Blazer / GM ALDL 8192 (opsional impor file .adx), lalu di Pengaturan -> USB OTG pilih mode Raw FTDI (ALDL / KKL) -> 8192 baud dan tekan Hubungkan."
         )
     ),
     TroubleshootingGuideItem(
         id = "clone_adapter",
         title = localizedText(
             language,
-            "Connection drops or SQLite storage grows over time",
-            "Koneksi lambat atau cara menjaga memori SQLite tetap ringan"
+            "Slow updates, random drops, or SQLite storage growth",
+            "Grafik terasa lambat, koneksi sering putus, atau memori membesar"
         ),
         solution = localizedText(
             language,
-            "For unstable clones, switch Polling Rate to Balanced/Battery Saver or disable Multi-PID Batching. To prevent database bloat, kiviTunerOBD defaults to 50-session retention, 500ms sample deduplication, 4 MB WAL cap, and provides a 1-tap 'Compact & Optimize SQLite' button in Settings -> Storage.",
-            "Jika adaptor kloningan melambat, atur Kecepatan Polling ke Seimbang/Hemat atau matikan Multi-PID Batching. Untuk mencegah database membengkak, aplikasi otomatis membatasi WAL 4 MB, menghapus sampel kembar 500ms, dan menyediakan tombol Padatkan SQLite di Pengaturan -> Penyimpanan."
+            "For slower clone adapters, lower Polling Rate to Balanced or Battery Saver and disable Multi-PID Batching in Settings. Pinning only 2-4 sensors in Live Data also makes graphs update much faster. Use Settings -> Storage -> 'Compact & Optimize SQLite' anytime to reclaim disk space.",
+            "Jika adaptor kloningan sering lambat atau putus, ubah Kecepatan Polling ke Seimbang/Hemat Baterai lalu matikan Multi-PID Batching di Pengaturan. Menyematkan 2-4 sensor saja di Live Data juga membuat grafik jauh lebih responsif. Tekan Padatkan SQLite di Pengaturan -> Penyimpanan kapan saja."
+        )
+    ),
+    TroubleshootingGuideItem(
+        id = "app_update_install",
+        title = localizedText(
+            language,
+            "In-app update downloaded, but Android blocks install",
+            "File update sudah diunduh di Pengaturan, tetapi Android menolak memasang"
+        ),
+        solution = localizedText(
+            language,
+            "Android requires permission once to install APKs downloaded inside an app. When prompted, tap Settings and turn on 'Allow from this source' for kiviTunerOBD. All downloaded APK files are automatically verified against official SHA-256 checksums before the installer opens.",
+            "Android memerlukan izin sekali saja saat memasang pembaruan dari dalam aplikasi. Saat muncul jendela izin, aktifkan 'Izinkan dari sumber ini' untuk kiviTunerOBD lalu kembali ke aplikasi. Keaslian file APK otomatis diperiksa menggunakan checksum SHA-256 sebelum dipasang."
         )
     ),
     TroubleshootingGuideItem(
         id = "safety",
         title = localizedText(
             language,
-            "Safe driving & fault clear notice",
-            "Keselamatan berkendara & efek hapus DTC"
+            "Safe driving & what Clear DTC really does",
+            "Keamanan berkendara & apa efek tombol Hapus DTC?"
         ),
         solution = localizedText(
             language,
-            "Always mount your phone securely and avoid operating diagnostics while driving. Clearing DTCs (Mode 04 / UDS 0x14) resets Freeze Frame and emission readiness counters.",
-            "Pasang ponsel dengan aman dan jangan mengoperasikan fitur diagnostik sambil menyetir. Menghapus DTC (Mode 04 / UDS 0x14) juga mereset Freeze Frame dan status monitor kesiapan."
+            "Always mount your phone securely and never run scans or tap Clear DTC while driving. Clearing resets Stored/Pending codes, Freeze Frame, and emission Readiness Monitors, and turns off Check Engine temporarily, though the light will return if the physical fault is not repaired.",
+            "Jangan mengoperasikan tombol diagnostik sambil menyetir. Tombol Hapus DTC hanya menghapus catatan error di memori ECU dan mematikan lampu Check Engine sementara (serta mereset Freeze Frame & Monitor Kesiapan). Jika komponen yang rusak belum diperbaiki, lampu akan menyala kembali."
         )
     )
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HowToUseScreen(
     onOpenConnectionDiagnostics: () -> Unit,
@@ -490,15 +732,19 @@ fun HowToUseScreen(
 ) {
     val colors = KiviTheme.colors
     val language = LocalAppLanguage.current
+    var activeTab by rememberSaveable { mutableStateOf(HowToSectionTab.QUICK_START) }
     val steps = remember(language) { howToUseSteps(language) }
+    val dtcPrefixes = remember(language) { howToUseDtcPrefixes(language) }
+    val normalRanges = remember(language) { howToUseNormalRanges(language) }
+    val glossaryItems = remember(language) { howToUseGlossary(language) }
     val vehicleGuides = remember(language) { howToUseVehicleGuides(language) }
     val features = remember(language) { howToUseFeatures(language) }
     val faqItems = remember(language) { howToUseTroubleshooting(language) }
-    var expandedFaqId by remember { mutableStateOf<String?>(null) }
+    var expandedFaqId by rememberSaveable { mutableStateOf<String?>(null) }
 
     KiviSubpageScaffold(
         title = kiviText("How to Use", "Panduan Penggunaan"),
-        subtitle = kiviText("Quick visual guide to kiviTunerOBD", "Panduan visual cepat kiviTunerOBD"),
+        subtitle = kiviText("Beginner-friendly guide to kiviTunerOBD", "Tutorial lengkap & ramah pemula kiviTunerOBD"),
         onBack = onBack,
         modifier = modifier
     ) {
@@ -509,244 +755,415 @@ fun HowToUseScreen(
                 .background(colors.surface)
                 .border(1.dp, colors.border, KiviShapes.Medium)
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = kiviText(
-                    "Works with real ELM327 adapters and built-in offline simulator",
-                    "Mendukung adaptor ELM327 fisik serta simulator offline bawaan"
+                    "New to OBD-II car scanners?",
+                    "Baru pertama kali memakai scanner mobil OBD-II?"
                 ),
                 style = KiviTypography.cardTitle,
                 color = colors.textPrimary
             )
             Text(
                 text = kiviText(
-                    "Follow 6 quick steps below to plug in, connect, monitor live telemetry, scan DTCs, and save logs.",
-                    "Ikuti 6 langkah singkat berikut untuk memasang adaptor, menghubungkan ECU, memantau sensor, dan membaca DTC."
+                    "Follow the 6 steps below from plugging in the adapter to reading fault codes, or open the built-in Simulator first to practice safely without a car.",
+                    "Ikuti 6 langkah singkat di bawah dari mencolokkan alat hingga membaca kode error, atau coba Simulator offline terlebih dahulu untuk berlatih aman tanpa mobil."
                 ),
                 style = KiviTypography.caption,
                 color = colors.textSecondary
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("OBD-II", "JOBD", "UDS / EV", "Opel ALDL", "J1939", "Moto ISO", "DoIP").forEach { tag ->
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.surfaceSecondary)
-                            .border(1.dp, colors.border, CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = tag,
-                            style = KiviTypography.caption,
-                            color = colors.accentHighlight,
-                            maxLines = 1,
-                            softWrap = false
+            KiviSecondaryButton(
+                text = kiviText("Try Built-In Offline Simulator", "Coba Simulator Offline Sekarang"),
+                onClick = onOpenConnectionDiagnostics,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val tabSpecs = listOf(
+                HowToSectionTab.QUICK_START to kiviText("Quick Start", "Mulai Cepat"),
+                HowToSectionTab.GLOSSARY to kiviText("Glossary & Ranges", "Kamus & Normal"),
+                HowToSectionTab.MENUS to kiviText("App Menus", "Semua Menu"),
+                HowToSectionTab.VEHICLES to kiviText("Vehicles", "Kendaraan"),
+                HowToSectionTab.TROUBLESHOOTING to kiviText("Troubleshooting", "Solusi Masalah")
+            )
+            tabSpecs.forEach { (tab, label) ->
+                val selected = activeTab == tab
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(KiviShapes.Pill)
+                        .background(if (selected) colors.activeCapsule else colors.surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) colors.accentHighlight else colors.border,
+                            shape = KiviShapes.Pill
                         )
-                    }
+                        .clickable(role = Role.Tab) { activeTab = tab }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = KiviTypography.caption.copy(
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (selected) colors.navActiveText else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
 
-        steps.forEach { step ->
-            HowToStepCard(step = step, language = language)
-        }
+        when (activeTab) {
+            HowToSectionTab.QUICK_START -> {
+                steps.forEach { step ->
+                    HowToStepCard(step = step, language = language)
+                }
+                KiviSecondaryButton(
+                    text = kiviText("Next: Code Letters & Normal Ranges", "Lanjut: Kamus Istilah & Angka Normal"),
+                    onClick = { activeTab = HowToSectionTab.GLOSSARY },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = kiviText("Supported Vehicles & Required Adapters", "Kendaraan Didukung & Adaptor Wajib"),
-                style = KiviTypography.sectionTitle,
-                color = colors.textPrimary
-            )
-            vehicleGuides.forEach { vg ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(KiviShapes.Medium)
-                        .background(colors.surface)
-                        .border(1.dp, colors.border, KiviShapes.Medium)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
+            HowToSectionTab.GLOSSARY -> {
+                Text(
+                    text = kiviText("Fault Code Letters (P / C / B / U)", "Arti Huruf Awal Kode Error (P / C / B / U)"),
+                    style = KiviTypography.sectionTitle,
+                    color = colors.textPrimary
+                )
+                dtcPrefixes.forEach { item ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(KiviShapes.Medium)
+                            .background(colors.surface)
+                            .border(1.dp, colors.border, KiviShapes.Medium)
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Text(
-                            text = vg.title,
-                            style = KiviTypography.cardTitle,
-                            color = colors.textPrimary,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .size(38.dp)
+                                .clip(KiviShapes.Small)
                                 .background(colors.activeCapsule)
-                                .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .border(1.dp, colors.accent, KiviShapes.Small),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = vg.adapterRequired,
-                                style = KiviTypography.caption.copy(fontSize = 10.sp),
-                                color = colors.accentHighlight,
-                                maxLines = 1,
-                                softWrap = false
+                                text = item.prefix,
+                                style = KiviTypography.sectionTitle,
+                                color = colors.accentHighlight
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = item.name,
+                                style = KiviTypography.cardTitle,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = item.plainMeaning,
+                                style = KiviTypography.caption,
+                                color = colors.textSecondary
                             )
                         }
                     }
-                    Text(
-                        text = vg.protocolBadge,
-                        style = KiviTypography.caption.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.success
-                    )
-                    Text(
-                        text = vg.summary,
-                        style = KiviTypography.caption,
-                        color = colors.textSecondary
-                    )
                 }
-            }
-        }
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = kiviText("All App Menus & Functions", "Fungsi Setiap Menu & Bagian"),
-                style = KiviTypography.sectionTitle,
-                color = colors.textPrimary
-            )
-            features.forEach { feature ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = kiviText("Typical Gasoline Sensor Ranges", "Acuan Angka Sensor Normal (Mesin Bensin)"),
+                    style = KiviTypography.sectionTitle,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = kiviText(
+                        "General passenger-car guide once warmed up. Always compare with your vehicle repair manual if unsure.",
+                        "Patokan umum mesin bensin kondisi hangat. Angka persis dapat sedikit berbeda tiap pabrikan mobil."
+                    ),
+                    style = KiviTypography.caption,
+                    color = colors.textSecondary
+                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(KiviShapes.Medium)
                         .background(colors.surface)
                         .border(1.dp, colors.border, KiviShapes.Medium)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    normalRanges.forEachIndexed { idx, row ->
+                        if (idx > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(colors.border)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = row.label,
+                                    style = KiviTypography.cardTitle,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Text(
+                                    text = row.normalRange,
+                                    style = KiviTypography.caption.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = colors.success,
+                                    textAlign = TextAlign.End
+                                )
+                            }
+                            Text(
+                                text = row.watchOut,
+                                style = KiviTypography.caption,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = kiviText("Plain-Language Glossary", "Kamus Istilah Penting"),
+                    style = KiviTypography.sectionTitle,
+                    color = colors.textPrimary
+                )
+                glossaryItems.forEach { termItem ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(KiviShapes.Small)
+                            .background(colors.surface)
+                            .border(1.dp, colors.border, KiviShapes.Small)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = termItem.term,
+                            style = KiviTypography.cardTitle,
+                            color = colors.accentHighlight
+                        )
+                        Text(
+                            text = termItem.meaning,
+                            style = KiviTypography.caption,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+
+                KiviSecondaryButton(
+                    text = kiviText("Next: All App Menus", "Lanjut: Fungsi Setiap Menu"),
+                    onClick = { activeTab = HowToSectionTab.MENUS },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            HowToSectionTab.MENUS -> {
+                Text(
+                    text = kiviText("What Each Menu Does", "Penjelasan Semua Menu Aplikasi"),
+                    style = KiviTypography.sectionTitle,
+                    color = colors.textPrimary
+                )
+                features.forEach { feature ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(KiviShapes.Medium)
+                            .background(colors.surface)
+                            .border(1.dp, colors.border, KiviShapes.Medium)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = feature.title,
                             style = KiviTypography.cardTitle,
-                            color = colors.textPrimary,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = colors.textPrimary
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.activeCapsule)
-                                .border(1.dp, colors.accent.copy(alpha = 0.5f), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = feature.badge,
-                                style = KiviTypography.caption.copy(fontSize = 10.sp),
-                                color = colors.accentHighlight,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        Text(
+                            text = feature.badge,
+                            style = KiviTypography.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentHighlight
+                        )
+                        Text(
+                            text = feature.description,
+                            style = KiviTypography.caption,
+                            color = colors.textSecondary
+                        )
                     }
+                }
+                KiviSecondaryButton(
+                    text = kiviText("Next: Vehicles & Adapters", "Lanjut: Daftar Kendaraan & Adaptor"),
+                    onClick = { activeTab = HowToSectionTab.VEHICLES },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            HowToSectionTab.VEHICLES -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(KiviShapes.Medium)
+                        .background(colors.surfaceSecondary)
+                        .border(1.dp, colors.border, KiviShapes.Medium)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     Text(
-                        text = feature.description,
+                        text = kiviText("Tips When Buying an Adapter", "Tips Memilih Adaptor ELM327"),
+                        style = KiviTypography.cardTitle,
+                        color = colors.accentHighlight
+                    )
+                    Text(
+                        text = kiviText(
+                            "For reliable readings on CAN and Japanese JOBD cars, choose an ELM327 v1.5 adapter with a genuine PIC18F25K80 chip. Avoid very cheap v2.1 clones that drop commands or return NO DATA. Opel Blazer ALDL requires a USB FTDI cable instead.",
+                            "Agar pembacaan stabil di mobil modern maupun JOBD Jepang, pilih adaptor ELM327 v1.5 chip PIC18F25K80 asli. Hindari versi kloningan v2.1 murah yang sering error atau gagal baca ECU. Khusus Opel Blazer wajib memakai kabel USB FTDI ALDL."
+                        ),
                         style = KiviTypography.caption,
                         color = colors.textSecondary
                     )
                 }
-            }
-        }
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = kiviText("Troubleshooting & Tips", "Tips & Pemecahan Masalah"),
-                style = KiviTypography.sectionTitle,
-                color = colors.textPrimary
-            )
-            faqItems.forEach { item ->
-                val isExpanded = expandedFaqId == item.id
-                val borderColor by animateColorAsState(
-                    targetValue = if (isExpanded) colors.accent else colors.border,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                    label = "faqBorder_${item.id}"
+                Text(
+                    text = kiviText("Supported Vehicles & Profiles", "Kendaraan Didukung & Pilihan Profil"),
+                    style = KiviTypography.sectionTitle,
+                    color = colors.textPrimary
                 )
-                val chevronRotation by animateFloatAsState(
-                    targetValue = if (isExpanded) 90f else 0f,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                    label = "faqChevron_${item.id}"
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(KiviShapes.Small)
-                        .background(colors.surface)
-                        .border(1.dp, borderColor, KiviShapes.Small)
-                        .clickable(role = Role.Button) {
-                            expandedFaqId = if (isExpanded) null else item.id
-                        }
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                vehicleGuides.forEach { vg ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(KiviShapes.Medium)
+                            .background(colors.surface)
+                            .border(1.dp, colors.border, KiviShapes.Medium)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            text = item.title,
+                            text = vg.title,
                             style = KiviTypography.cardTitle,
-                            color = colors.textPrimary,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = colors.textPrimary
                         )
-                        Icon(
-                            imageVector = KiviIcons.ChevronRight,
-                            contentDescription = null,
-                            tint = if (isExpanded) colors.accentHighlight else colors.textSecondary,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .graphicsLayer { rotationZ = chevronRotation }
+                        Text(
+                            text = vg.protocolBadge,
+                            style = KiviTypography.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.success
+                        )
+                        Text(
+                            text = kiviText("Adapter: ${vg.adapterRequired}", "Adaptor: ${vg.adapterRequired}"),
+                            style = KiviTypography.caption.copy(fontWeight = FontWeight.Medium),
+                            color = colors.accentHighlight
+                        )
+                        Text(
+                            text = vg.summary,
+                            style = KiviTypography.caption,
+                            color = colors.textSecondary
                         )
                     }
+                }
+                KiviSecondaryButton(
+                    text = kiviText("Next: Troubleshooting FAQ", "Lanjut: Tanya Jawab & Solusi Masalah"),
+                    onClick = { activeTab = HowToSectionTab.TROUBLESHOOTING },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
-                    AnimatedVisibility(
-                        visible = isExpanded,
-                        enter = expandVertically(
-                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                            expandFrom = Alignment.Top
-                        ) + fadeIn(animationSpec = tween(durationMillis = 180)),
-                        exit = shrinkVertically(
-                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                            shrinkTowards = Alignment.Top
-                        ) + fadeOut(animationSpec = tween(durationMillis = 120))
+            HowToSectionTab.TROUBLESHOOTING -> {
+                Text(
+                    text = kiviText("Common Questions & Fixes", "Masalah Umum & Cara Mengatasi"),
+                    style = KiviTypography.sectionTitle,
+                    color = colors.textPrimary
+                )
+                faqItems.forEach { item ->
+                    val isExpanded = expandedFaqId == item.id
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isExpanded) colors.accent else colors.border,
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        label = "faqBorder_${item.id}"
+                    )
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (isExpanded) 90f else 0f,
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        label = "faqChevron_${item.id}"
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(KiviShapes.Small)
+                            .background(colors.surface)
+                            .border(1.dp, borderColor, KiviShapes.Small)
+                            .clickable(role = Role.Button) {
+                                expandedFaqId = if (isExpanded) null else item.id
+                            }
+                            .padding(14.dp)
                     ) {
-                        Text(
-                            text = item.solution,
-                            style = KiviTypography.caption,
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = KiviTypography.cardTitle,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Icon(
+                                imageVector = KiviIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = if (isExpanded) colors.accentHighlight else colors.textSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = chevronRotation }
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically(
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                expandFrom = Alignment.Top
+                            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                            exit = shrinkVertically(
+                                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                                shrinkTowards = Alignment.Top
+                            ) + fadeOut(animationSpec = tween(durationMillis = 120))
+                        ) {
+                            Text(
+                                text = item.solution,
+                                style = KiviTypography.caption,
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -966,15 +1383,15 @@ private fun HowToIllustrationFrame(
         ) {
             when (kind) {
                 HowToIllustrationKind.OBD_PORT -> {
-                    DiagramChip("J1962 16-Pin", colors.textSecondary)
-                    DiagramChip("Pin 16 +12V", colors.success)
+                    DiagramChip(localizedText(language, "16-Pin Socket", "Soket 16-Pin"), colors.textSecondary)
+                    DiagramChip(localizedText(language, "Pin 16 Power 12V", "Daya Aki 12V"), colors.success)
                 }
                 HowToIllustrationKind.IGNITION_ON -> {
                     DiagramChip("LOCK  ACC  ON  START", colors.textSecondary)
-                    DiagramChip("ECU ON", colors.accentHighlight)
+                    DiagramChip(localizedText(language, "Key ON (ECU Active)", "Kontak ON (ECU Aktif)"), colors.accentHighlight)
                 }
                 HowToIllustrationKind.ADAPTER_CONNECT -> {
-                    DiagramChip("ELM327", colors.textSecondary)
+                    DiagramChip("BT / USB / Wi-Fi", colors.textSecondary)
                     DiagramChip(localizedText(language, "Paired Link", "Terhubung"), colors.success)
                 }
                 HowToIllustrationKind.MULTI_PROTOCOL_ADAPTERS -> {
@@ -982,16 +1399,16 @@ private fun HowToIllustrationFrame(
                     DiagramChip("CAN / JOBD / DoIP", colors.accentHighlight)
                 }
                 HowToIllustrationKind.LIVE_DASHBOARD -> {
-                    DiagramChip("RPM / ECT / IAT", colors.accentHighlight)
-                    DiagramChip("Live PID", colors.success)
+                    DiagramChip(localizedText(language, "RPM / Graph", "RPM / Grafik"), colors.accentHighlight)
+                    DiagramChip(localizedText(language, "Live Sensor", "Sensor Real-Time"), colors.success)
                 }
                 HowToIllustrationKind.DTC_DIAGNOSTICS -> {
-                    DiagramChip("Mode 03 / 07 / 0A", colors.warning)
+                    DiagramChip(localizedText(language, "Engine & TCM Scan", "Scan Mesin & TCM"), colors.warning)
                     DiagramChip("MIL + Freeze", colors.danger)
                 }
                 HowToIllustrationKind.RECORD_EXPORT -> {
-                    DiagramChip("SQLite WAL", colors.accentHighlight)
-                    DiagramChip("CSV / Playback", colors.success)
+                    DiagramChip(localizedText(language, "Record & Export", "Rekam & Ekspor"), colors.accentHighlight)
+                    DiagramChip(localizedText(language, "Playback / CSV", "Putar Ulang / CSV"), colors.success)
                 }
             }
         }
