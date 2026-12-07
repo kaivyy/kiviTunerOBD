@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -46,6 +45,7 @@ import com.kaivylabs.kivitunerobd.design.components.HonestStatusBanner
 import com.kaivylabs.kivitunerobd.design.components.KiviDangerButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSecondaryButton
+import com.kaivylabs.kivitunerobd.design.components.stableNavigationBarsPadding
 import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedText
@@ -94,12 +94,7 @@ fun DiagnosticsScreen(
     var showClearConfirmation by remember { mutableStateOf(false) }
 
     val dtcModeBadge = activeProfile.dtcModeLabel()
-    val clearModeLabel = when (activeProfile) {
-        VehicleProtocolProfile.UDS_EV_ZEVON_UDS, VehicleProtocolProfile.DOIP_ETHERNET_UDS -> "UDS 0x14"
-        VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY -> "J1939 DM11"
-        VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER -> "ALDL Clear"
-        else -> "Mode 04"
-    }
+    val clearModeLabel = activeProfile.clearDtcModeLabel()
 
     val cards = remember(language, activeProfile) {
         listOf(
@@ -367,7 +362,7 @@ fun DiagnosticsScreen(
 
         Spacer(
             modifier = Modifier
-                .navigationBarsPadding()
+                .stableNavigationBarsPadding()
                 .height(92.dp)
         )
     }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +37,8 @@ import com.kaivylabs.kivitunerobd.design.components.CompactBottomMetricCard
 import com.kaivylabs.kivitunerobd.design.components.HonestStatusBanner
 import com.kaivylabs.kivitunerobd.design.components.SensorMetricCard
 import com.kaivylabs.kivitunerobd.design.components.TachometerGauge
+import com.kaivylabs.kivitunerobd.design.components.stableNavigationBarsPadding
+import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.icons.KiviIcons
 import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
@@ -67,6 +68,7 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = KiviTheme.colors
+    val language = LocalAppLanguage.current
     val scrollState = rememberScrollState()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(connectionState.isSessionActive) {
@@ -149,8 +151,8 @@ fun DashboardScreen(
             HonestStatusBanner(
                 title = kiviText("Adapter not connected", "Adaptor belum terhubung"),
                 message = kiviText(
-                    "Active profile: ${activeProfile.localizedTitle(com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage.current)}. Connect an adapter in Settings or test offline in Connection Diagnostics -> Simulator.",
-                    "Profil aktif: ${activeProfile.localizedTitle(com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage.current)}. Hubungkan adaptor di Pengaturan atau uji offline lewat Diagnostik Koneksi -> Simulator."
+                    "Active profile: ${activeProfile.localizedTitle(language)}. Connect an adapter in Settings or test offline in Connection Diagnostics -> Simulator.",
+                    "Profil aktif: ${activeProfile.localizedTitle(language)}. Hubungkan adaptor di Pengaturan atau uji offline lewat Diagnostik Koneksi -> Simulator."
                 ),
                 actionLabel = kiviText("Open Adapter Settings", "Buka Pengaturan Adaptor"),
                 onAction = onOpenAdapterSettings
@@ -178,6 +180,7 @@ fun DashboardScreen(
         when (widthTier) {
             WindowWidthTier.COMPACT -> CompactPhoneDashboard(
                 activeVehicle = activeVehicle,
+                activeProfile = activeProfile,
                 connectionState = connectionState,
                 unitPreferences = unitPreferences,
                 rpm = rpm,
@@ -207,6 +210,7 @@ fun DashboardScreen(
 
             WindowWidthTier.MEDIUM -> MediumTabletDashboard(
                 activeVehicle = activeVehicle,
+                activeProfile = activeProfile,
                 connectionState = connectionState,
                 unitPreferences = unitPreferences,
                 rpm = rpm,
@@ -274,7 +278,7 @@ fun DashboardScreen(
 
         Spacer(
             modifier = Modifier
-                .navigationBarsPadding()
+                .stableNavigationBarsPadding()
                 .height(92.dp)
         )
     }
@@ -287,7 +291,8 @@ private fun ExtendedProtocolDashboardRow(
     unitPreferences: UnitPreferences,
     isCompact: Boolean
 ) {
-    val extendedPids = remember {
+    val pressureLabel = unitPreferences.pressure.label
+    val extendedPids = remember(pressureLabel) {
         listOf(
             Triple(PidCatalog.EXT_EV_SOC, "HV SOC", "%"),
             Triple(PidCatalog.EXT_EV_PACK_VOLTAGE, "HV VOLT", "V"),
@@ -295,8 +300,8 @@ private fun ExtendedProtocolDashboardRow(
             Triple(PidCatalog.EXT_EV_PACK_POWER, "HV KW", "kW"),
             Triple(PidCatalog.EXT_ALDL_IAC_STEPS, "IAC", "steps"),
             Triple(PidCatalog.EXT_ALDL_INJ_PW_MS, "INJ PW", "ms"),
-            Triple(PidCatalog.EXT_J1939_OIL_PRESSURE, "OIL P", "kPa"),
-            Triple(PidCatalog.EXT_J1939_BOOST_PRESSURE, "BOOST", "kPa")
+            Triple(PidCatalog.EXT_J1939_OIL_PRESSURE, "OIL P", pressureLabel),
+            Triple(PidCatalog.EXT_J1939_BOOST_PRESSURE, "BOOST", pressureLabel)
         )
     }
     val activeCards = extendedPids.mapNotNull { (pid, shortLabel, fallbackUnit) ->
@@ -342,6 +347,7 @@ private fun ExtendedProtocolDashboardRow(
 @Composable
 private fun CompactPhoneDashboard(
     activeVehicle: VehicleProfile?,
+    activeProfile: VehicleProtocolProfile,
     connectionState: ConnectionState,
     unitPreferences: UnitPreferences,
     rpm: TelemetryValue,
@@ -369,14 +375,18 @@ private fun CompactPhoneDashboard(
     onOpenDiagnostics: () -> Unit
 ) {
     val colors = KiviTheme.colors
+    val language = LocalAppLanguage.current
 
     ActionSummaryCard(
         title = kiviText("Active Vehicle", "Kendaraan Aktif"),
         primaryValue = activeVehicle?.displayName ?: kiviText("No vehicle profile", "Belum ada profil kendaraan"),
         description = activeVehicle?.let {
+            val protoLabel = it.protocol
+                ?: it.protocolProfileId?.let { id -> VehicleProtocolProfile.fromId(id).localizedTitle(language) }
+                ?: activeProfile.localizedTitle(language)
             listOfNotNull(
                 it.engineInfo.takeIf { e -> e.isNotBlank() },
-                it.protocol ?: "OBD-II"
+                protoLabel
             ).joinToString(" | ")
         } ?: kiviText("Tap to add or select a vehicle in Garage", "Ketuk untuk memilih atau menambah kendaraan"),
         icon = KiviIcons.CarFront,
@@ -527,6 +537,7 @@ private fun CompactPhoneDashboard(
 @Composable
 private fun MediumTabletDashboard(
     activeVehicle: VehicleProfile?,
+    activeProfile: VehicleProtocolProfile,
     connectionState: ConnectionState,
     unitPreferences: UnitPreferences,
     rpm: TelemetryValue,
@@ -553,6 +564,7 @@ private fun MediumTabletDashboard(
     onOpenVehicle: () -> Unit,
     onOpenDiagnostics: () -> Unit
 ) {
+    val language = LocalAppLanguage.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -572,8 +584,12 @@ private fun MediumTabletDashboard(
             ActionSummaryCard(
                 title = kiviText("Active Vehicle", "Kendaraan Aktif"),
                 primaryValue = activeVehicle?.displayName ?: kiviText("No vehicle profile", "Belum ada profil kendaraan"),
-                description = activeVehicle?.engineInfo?.ifBlank { kiviText("OBD-II profile", "Profil OBD-II") }
-                    ?: kiviText("Tap to manage Garage", "Ketuk untuk kelola kendaraan"),
+                description = activeVehicle?.let {
+                    val protoLabel = it.protocol
+                        ?: it.protocolProfileId?.let { id -> VehicleProtocolProfile.fromId(id).localizedTitle(language) }
+                        ?: activeProfile.localizedTitle(language)
+                    it.engineInfo.ifBlank { protoLabel }
+                } ?: kiviText("Tap to manage Garage", "Ketuk untuk kelola kendaraan"),
                 icon = KiviIcons.CarFront,
                 onClick = onOpenVehicle
             )

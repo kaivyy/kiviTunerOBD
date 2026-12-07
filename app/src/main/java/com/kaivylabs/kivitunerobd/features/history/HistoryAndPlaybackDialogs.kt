@@ -111,9 +111,11 @@ fun ScanHistoryScreen(
         if (uri != null && sessionId != null) {
             scope.launch {
                 runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        onExportSessionCsv(sessionId, unitPreferences, stream)
-                    } ?: error("Unable to open destination file.")
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            onExportSessionCsv(sessionId, unitPreferences, stream)
+                        } ?: error("Unable to open destination file.")
+                    }
                 }.onSuccess { rows ->
                     statusNotice = localizedText(
                         language,
@@ -132,12 +134,8 @@ fun ScanHistoryScreen(
     }
 
     LaunchedEffect(savedSessions) {
-        val preloaded = withContext(Dispatchers.IO) {
-            savedSessions.associate { session ->
-                session.id to runCatching { onLoadSessionDtcs(session.id) }.getOrDefault(emptyList())
-            }
-        }
-        dtcsBySessionId = preloaded
+        val validIds = savedSessions.map { it.id }.toSet()
+        dtcsBySessionId = dtcsBySessionId.filterKeys { it in validIds }
     }
 
     LaunchedEffect(expandedSessionId) {
@@ -489,21 +487,28 @@ fun SessionPlaybackScreen(
         colors.warning
     )
 
-    val series = remember(frameIndex, frames, chartPids, unitPreferences) {
+    val registryRevision = PidCatalog.registryRevision()
+    val series = remember(frameIndex, frames, chartPids, unitPreferences, registryRevision) {
         val windowStart = (frameIndex - 89).coerceAtLeast(0)
         val slice = if (frames.isEmpty()) emptyList() else frames.subList(windowStart, frameIndex + 1)
         chartPids.mapIndexed { idx, pid ->
             val def = PidCatalog.find(pid)
-            val fallbackUnit = def?.let { UnitConverter.convert(0.0, it.unitKind, unitPreferences).second } ?: ""
+            val fallbackUnit = def?.let {
+                it.customUnitLabel ?: UnitConverter.convert(0.0, it.unitKind, unitPreferences).second
+            } ?: ""
             val seriesValues = slice.mapNotNull { frame ->
                 val raw = frame.valuesByPid[pid] ?: return@mapNotNull null
                 val converted = if (def != null) UnitConverter.convert(raw, def.unitKind, unitPreferences).first else raw
                 converted.toFloat()
             }
             val latestRaw = currentFrame?.valuesByPid?.get(pid)
-            val currentText = if (latestRaw != null && def != null) {
-                val conv = UnitConverter.convert(latestRaw, def.unitKind, unitPreferences).first
-                String.format(Locale.US, "%.${def.decimals}f", conv)
+            val currentText = if (latestRaw != null) {
+                if (def != null) {
+                    val conv = UnitConverter.convert(latestRaw, def.unitKind, unitPreferences).first
+                    String.format(Locale.US, "%.${def.decimals}f", conv)
+                } else {
+                    String.format(Locale.US, "%.1f", latestRaw)
+                }
             } else {
                 "--"
             }
@@ -668,29 +673,39 @@ fun StorageManagementScreen(
     val language = LocalAppLanguage.current
     var confirmClear by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+    var pendingCsvSessionId by remember { mutableStateOf<String?>(null) }
 
     val csvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
-        val session = latestSampledSession
-        if (uri != null && session != null) {
+        val sessionId = pendingCsvSessionId
+        pendingCsvSessionId = null
+        if (uri != null && sessionId != null) {
             scope.launch {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        onExportSessionCsv(session.id, unitPreferences, stream)
-                    } ?: error("Unable to open destination file.")
-                }.onSuccess { rows ->
-                    statusText = localizedText(
-                        language,
-                        "Exported $rows aligned CSV rows.",
-                        "Berhasil mengekspor $rows baris CSV."
-                    )
-                }.onFailure { err ->
-                    statusText = localizedText(
-                        language,
-                        "CSV export failed: ${err.message}",
-                        "Ekspor CSV gagal: ${err.message}"
-                    )
+                isBusy = true
+                try {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                                onExportSessionCsv(sessionId, unitPreferences, stream)
+                            } ?: error("Unable to open destination file.")
+                        }
+                    }.onSuccess { rows ->
+                        statusText = localizedText(
+                            language,
+                            "Exported $rows aligned CSV rows.",
+                            "Berhasil mengekspor $rows baris CSV."
+                        )
+                    }.onFailure { err ->
+                        statusText = localizedText(
+                            language,
+                            "CSV export failed: ${err.message}",
+                            "Ekspor CSV gagal: ${err.message}"
+                        )
+                    }
+                } finally {
+                    isBusy = false
                 }
             }
         }
@@ -753,14 +768,21 @@ fun StorageManagementScreen(
             text = kiviText("Compact & Optimize SQLite Now", "Padatkan & Optimalkan SQLite"),
             onClick = {
                 scope.launch {
-                    val res = onCompactDatabase()
-                    statusText = localizedText(
-                        language,
-                        "Optimized SQLite: ${formatBytes(res.beforeBytes)} -> ${formatBytes(res.afterBytes)} (Reclaimed ${formatBytes(res.reclaimedBytes)}).",
-                        "SQLite dioptimalkan: ${formatBytes(res.beforeBytes)} -> ${formatBytes(res.afterBytes)} (Dihemat ${formatBytes(res.reclaimedBytes)})."
-                    )
+                    isBusy = true
+                    try {
+                        val res = onCompactDatabase()
+                        statusText = localizedText(
+                            language,
+                            "Optimized SQLite: ${formatBytes(res.beforeBytes)} -> ${formatBytes(res.afterBytes)} (Reclaimed ${formatBytes(res.reclaimedBytes)}).",
+                            "SQLite dioptimalkan: ${formatBytes(res.beforeBytes)} -> ${formatBytes(res.afterBytes)} (Dihemat ${formatBytes(res.reclaimedBytes)})."
+                        )
+                    } finally {
+                        isBusy = false
+                    }
                 }
             },
+            enabled = !isBusy,
+            loading = isBusy,
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -783,21 +805,26 @@ fun StorageManagementScreen(
                     .clip(KiviShapes.Small)
                     .background(if (active) colors.activeCapsule else colors.surface)
                     .border(1.dp, if (active) colors.accent else colors.border, KiviShapes.Small)
-                    .clickable(role = Role.RadioButton) {
+                    .clickable(enabled = !isBusy, role = Role.RadioButton) {
                         scope.launch {
-                            val removed = onSelectRetentionPolicy(policy)
-                            statusText = if (removed > 0) {
-                                localizedText(
-                                    language,
-                                    "Retention set to $policyLabel; pruned $removed older session(s).",
-                                    "Retensi diatur ke $policyLabel; membersihkan $removed sesi lama."
-                                )
-                            } else {
-                                localizedText(
-                                    language,
-                                    "Retention set to $policyLabel.",
-                                    "Retensi diatur ke $policyLabel."
-                                )
+                            isBusy = true
+                            try {
+                                val removed = onSelectRetentionPolicy(policy)
+                                statusText = if (removed > 0) {
+                                    localizedText(
+                                        language,
+                                        "Retention set to $policyLabel; pruned $removed older session(s).",
+                                        "Retensi diatur ke $policyLabel; membersihkan $removed sesi lama."
+                                    )
+                                } else {
+                                    localizedText(
+                                        language,
+                                        "Retention set to $policyLabel.",
+                                        "Retensi diatur ke $policyLabel."
+                                    )
+                                }
+                            } finally {
+                                isBusy = false
                             }
                         }
                     }
@@ -831,8 +858,10 @@ fun StorageManagementScreen(
                 KiviPrimaryButton(
                     text = kiviText("Export CSV", "Ekspor CSV"),
                     onClick = {
+                        pendingCsvSessionId = latestSampledSession.id
                         csvLauncher.launch("kiviTunerOBD_${fileTimestamp(latestSampledSession.startedAtMs)}.csv")
                     },
+                    enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -840,15 +869,21 @@ fun StorageManagementScreen(
                 text = kiviText("Prune Now", "Bersihkan Sekarang"),
                 onClick = {
                     scope.launch {
-                        val removed = onPruneNow(retentionPolicy)
-                        val policyLabel = retentionPolicy.localizedName(language)
-                        statusText = localizedText(
-                            language,
-                            "Removed $removed session(s) under $policyLabel.",
-                            "Menghapus $removed sesi berdasarkan kebijakan $policyLabel."
-                        )
+                        isBusy = true
+                        try {
+                            val removed = onPruneNow(retentionPolicy)
+                            val policyLabel = retentionPolicy.localizedName(language)
+                            statusText = localizedText(
+                                language,
+                                "Removed $removed session(s) under $policyLabel.",
+                                "Menghapus $removed sesi berdasarkan kebijakan $policyLabel."
+                            )
+                        } finally {
+                            isBusy = false
+                        }
                     }
                 },
+                enabled = !isBusy,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -857,6 +892,7 @@ fun StorageManagementScreen(
             KiviSecondaryButton(
                 text = kiviText("Clear History", "Hapus Semua Riwayat"),
                 onClick = { confirmClear = true },
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
@@ -867,6 +903,7 @@ fun StorageManagementScreen(
                 KiviSecondaryButton(
                     text = kiviText("Cancel", "Batal"),
                     onClick = { confirmClear = false },
+                    enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 )
                 KiviDangerButton(
@@ -880,6 +917,7 @@ fun StorageManagementScreen(
                             "Seluruh riwayat diagnostik dan telemetri telah dihapus."
                         )
                     },
+                    enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 )
             }

@@ -675,6 +675,8 @@ object PidCatalog {
 
     fun registryRevision(): Int = registryRevisionCounter.get()
 
+    fun isBuiltIn(pid: Int): Boolean = pid in byPid
+
     fun find(pid: Int): PidDefinition? = byPid[pid] ?: dynamicByPid[pid]
 
     fun allDefinitions(): List<PidDefinition> = definitions + dynamicByPid.values.sortedBy { it.pid }

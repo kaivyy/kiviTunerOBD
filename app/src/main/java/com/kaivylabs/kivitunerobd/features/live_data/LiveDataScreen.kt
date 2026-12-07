@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,6 +79,7 @@ import com.kaivylabs.kivitunerobd.design.components.KiviDangerButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSecondaryButton
 import com.kaivylabs.kivitunerobd.design.components.MultiParameterLineChart
+import com.kaivylabs.kivitunerobd.design.components.stableNavigationBarsPadding
 import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedName
@@ -94,13 +94,16 @@ import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCategory
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidDefinition
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitConverter
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.navigation.WindowWidthTier
 import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class LiveDataViewMode(val label: String) {
     LIST("List"),
@@ -133,15 +136,19 @@ fun LiveDataScreen(
     onOpenPlayback: (String) -> Unit,
     onExportSessionCsv: suspend (String, UnitPreferences, OutputStream) -> Int,
     onOpenAdapterSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    selectedView: LiveDataViewMode = LiveDataViewMode.LIST,
+    onSelectView: (LiveDataViewMode) -> Unit = {},
+    useBarGauge: Boolean = false,
+    onSelectGaugeStyle: (Boolean) -> Unit = {}
 ) {
     val colors = KiviTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
 
-    var selectedView by remember { mutableStateOf(LiveDataViewMode.LIST) }
-    var gaugeStyle by remember { mutableStateOf(GaugeVisualStyle.ARC) }
+    val gaugeStyle = if (useBarGauge) GaugeVisualStyle.BAR else GaugeVisualStyle.ARC
     var searchQuery by remember { mutableStateOf("") }
     var searchFocused by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf<PidCategory?>(null) }
@@ -157,9 +164,11 @@ fun LiveDataScreen(
         if (uri != null && sessionId != null) {
             scope.launch {
                 runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        onExportSessionCsv(sessionId, unitPreferences, stream)
-                    } ?: error("Unable to open destination file.")
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            onExportSessionCsv(sessionId, unitPreferences, stream)
+                        } ?: error("Unable to open destination file.")
+                    }
                 }.onSuccess { rows ->
                     exportNotice = localizedText(
                         language,
@@ -299,7 +308,7 @@ fun LiveDataScreen(
                             .fillMaxHeight()
                             .clip(CircleShape)
                             .semantics { selected = isSelected }
-                            .clickable(role = Role.Tab) { selectedView = mode },
+                            .clickable(role = Role.Tab) { onSelectView(mode) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -315,179 +324,181 @@ fun LiveDataScreen(
             }
         }
 
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        if (selectedView != LiveDataViewMode.RECORD) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .border(
-                            width = 1.dp,
-                            color = if (searchFocused) colors.accent else colors.controlBorder,
-                            shape = CircleShape
-                        )
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = KiviIcons.Search,
-                        contentDescription = null,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = kiviText(
-                                    "Search PID (RPM, MAP, 010C)",
-                                    "Cari PID (RPM, MAP, 010C)"
-                                ),
-                                style = KiviTypography.body.copy(fontSize = 13.sp),
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = KiviTypography.body.copy(
-                                fontSize = 13.sp,
-                                color = colors.textPrimary
-                            ),
-                            cursorBrush = SolidColor(colors.accentHighlight),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { searchFocused = it.isFocused }
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button) { searchQuery = "" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = KiviIcons.Close,
-                                contentDescription = "Clear search query",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-
-                val filterActive = showCategoryFilters || selectedCategory != null
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (filterActive) colors.activeCapsule else colors.surface)
-                        .border(
-                            width = 1.dp,
-                            color = if (filterActive) colors.accent else colors.controlBorder,
-                            shape = CircleShape
-                        )
-                        .clickable(role = Role.Button) { showCategoryFilters = !showCategoryFilters }
-                ) {
-                    Icon(
-                        imageVector = KiviIcons.Filter,
-                        contentDescription = "Toggle category filters",
-                        tint = if (filterActive) colors.accentHighlight else colors.textSecondary,
+                    Row(
                         modifier = Modifier
-                            .size(16.dp)
-                            .align(Alignment.Center)
-                    )
-                    if (selectedCategory != null) {
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(
+                                width = 1.dp,
+                                color = if (searchFocused) colors.accent else colors.controlBorder,
+                                shape = CircleShape
+                            )
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = KiviIcons.Search,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
                         Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = kiviText(
+                                        "Search PID (RPM, MAP, 010C)",
+                                        "Cari PID (RPM, MAP, 010C)"
+                                    ),
+                                    style = KiviTypography.body.copy(fontSize = 13.sp),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = KiviTypography.body.copy(
+                                    fontSize = 13.sp,
+                                    color = colors.textPrimary
+                                ),
+                                cursorBrush = SolidColor(colors.accentHighlight),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { searchFocused = it.isFocused }
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { searchQuery = "" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = KiviIcons.Close,
+                                    contentDescription = "Clear search query",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    val filterActive = showCategoryFilters || selectedCategory != null
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (filterActive) colors.activeCapsule else colors.surface)
+                            .border(
+                                width = 1.dp,
+                                color = if (filterActive) colors.accent else colors.controlBorder,
+                                shape = CircleShape
+                            )
+                            .clickable(role = Role.Button) { showCategoryFilters = !showCategoryFilters }
+                    ) {
+                        Icon(
+                            imageVector = KiviIcons.Filter,
+                            contentDescription = "Toggle category filters",
+                            tint = if (filterActive) colors.accentHighlight else colors.textSecondary,
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 6.dp, end = 6.dp)
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(colors.accentHighlight)
+                                .size(16.dp)
+                                .align(Alignment.Center)
+                        )
+                        if (selectedCategory != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 6.dp, end = 6.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accentHighlight)
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showCategoryFilters,
+                    enter = expandVertically(
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Top
+                    ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                    exit = shrinkVertically(
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Top
+                    ) + fadeOut(animationSpec = tween(durationMillis = 120))
+                ) {
+                    Box(modifier = Modifier.padding(top = 10.dp)) {
+                        CategoryFilterStrip(
+                            selected = selectedCategory,
+                            onSelect = { selectedCategory = it }
                         )
                     }
                 }
             }
 
-            AnimatedVisibility(
-                visible = showCategoryFilters,
-                enter = expandVertically(
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                    expandFrom = Alignment.Top
-                ) + fadeIn(animationSpec = tween(durationMillis = 180)),
-                exit = shrinkVertically(
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                    shrinkTowards = Alignment.Top
-                ) + fadeOut(animationSpec = tween(durationMillis = 120))
-            ) {
-                Box(modifier = Modifier.padding(top = 10.dp)) {
-                    CategoryFilterStrip(
-                        selected = selectedCategory,
-                        onSelect = { selectedCategory = it }
-                    )
-                }
-            }
-        }
-
-        if (connectionState.isSessionActive && supportedDefs.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .border(1.dp, colors.border, CircleShape)
-                        .clickable(role = Role.Button, onClick = onResetSessionStats)
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
+            if (connectionState.isSessionActive && supportedDefs.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = kiviText("Reset Min/Max", "Reset Min/Maks"),
-                        style = KiviTypography.caption,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                if (selectedLivePids.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .height(32.dp)
                             .clip(CircleShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.accent.copy(alpha = 0.5f), CircleShape)
-                            .clickable(role = Role.Button, onClick = onClearPidSelections)
+                            .border(1.dp, colors.border, CircleShape)
+                            .clickable(role = Role.Button, onClick = onResetSessionStats)
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = kiviText(
-                                "Clear Pins (${selectedLivePids.size})",
-                                "Hapus Pin (${selectedLivePids.size})"
-                            ),
+                            text = kiviText("Reset Min/Max", "Reset Min/Maks"),
                             style = KiviTypography.caption,
-                            color = colors.accentHighlight,
+                            color = colors.textSecondary,
                             maxLines = 1,
                             softWrap = false
                         )
+                    }
+                    if (selectedLivePids.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .border(1.dp, colors.accent.copy(alpha = 0.5f), CircleShape)
+                                .clickable(role = Role.Button, onClick = onClearPidSelections)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = kiviText(
+                                    "Clear Pins (${selectedLivePids.size})",
+                                    "Hapus Pin (${selectedLivePids.size})"
+                                ),
+                                style = KiviTypography.caption,
+                                color = colors.accentHighlight,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -504,12 +515,21 @@ fun LiveDataScreen(
                 onAction = onOpenAdapterSettings
             )
         } else if (connectionState.isSessionActive && supportedDefs.isEmpty() && selectedView != LiveDataViewMode.RECORD) {
+            val profileTitle = activeProfile.localizedTitle(language)
+            val discoveryMessage = if (activeProfile.supportsMode01Fallback) {
+                kiviText(
+                    "Querying $profileTitle supported PIDs and initialization...",
+                    "Memeriksa daftar dukungan PID & inisialisasi $profileTitle..."
+                )
+            } else {
+                kiviText(
+                    "Initializing $profileTitle telemetry channels...",
+                    "Menginisialisasi kanal telemetri $profileTitle..."
+                )
+            }
             HonestStatusBanner(
                 title = kiviText("Discovering supported PIDs", "Mendeteksi PID yang didukung"),
-                message = kiviText(
-                    "Querying ECU Mode 01 supported PID bitmaps (0100, 0120, 0140)...",
-                    "Memeriksa daftar dukungan PID Mode 01 pada ECU (0100, 0120, 0140)..."
-                ),
+                message = discoveryMessage,
                 actionLabel = kiviText("Adapter Diagnostics", "Diagnostik Adaptor"),
                 onAction = onOpenAdapterSettings
             )
@@ -528,7 +548,8 @@ fun LiveDataScreen(
                     } else {
                         filteredDefs.forEach { def ->
                             val value = liveSnapshot.telemetryValueFor(def.pid, nowMs, unitPreferences)
-                            val fallbackUnit = UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
+                            val fallbackUnit = def.customUnitLabel
+                                ?: UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
                             val spark = liveSnapshot.historyFor(def.pid, unitPreferences)
                             val statsText = formatStatsLine(
                                 stats = liveSnapshot.statsFor(def.pid, unitPreferences),
@@ -577,7 +598,9 @@ fun LiveDataScreen(
                                         color = if (active) colors.accent else colors.border,
                                         shape = CircleShape
                                     )
-                                    .clickable(role = Role.Tab) { gaugeStyle = style }
+                                    .clickable(role = Role.Tab) {
+                                        onSelectGaugeStyle(style == GaugeVisualStyle.BAR)
+                                    }
                                     .padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -603,7 +626,8 @@ fun LiveDataScreen(
                         ) {
                             rowItems.forEach { def ->
                                 val valState = liveSnapshot.telemetryValueFor(def.pid, nowMs, unitPreferences)
-                                val fallbackUnit = UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
+                                val fallbackUnit = def.customUnitLabel
+                                    ?: UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
                                 val minConverted = UnitConverter.convert(def.minValue, def.unitKind, unitPreferences).first
                                 val maxConverted = UnitConverter.convert(def.maxValue, def.unitKind, unitPreferences).first
                                 val numeric = when (valState) {
@@ -667,7 +691,8 @@ fun LiveDataScreen(
                     )
                     val series = graphDefs.mapIndexed { idx, def ->
                         val valState = liveSnapshot.telemetryValueFor(def.pid, nowMs, unitPreferences)
-                        val fallbackUnit = UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
+                        val fallbackUnit = def.customUnitLabel
+                            ?: UnitConverter.convert(0.0, def.unitKind, unitPreferences).second
                         val stats = liveSnapshot.statsFor(def.pid, unitPreferences)
                         ChartSeries(
                             label = def.shortName,
@@ -828,7 +853,7 @@ fun LiveDataScreen(
 
         Spacer(
             modifier = Modifier
-                .navigationBarsPadding()
+                .stableNavigationBarsPadding()
                 .height(92.dp)
         )
     }

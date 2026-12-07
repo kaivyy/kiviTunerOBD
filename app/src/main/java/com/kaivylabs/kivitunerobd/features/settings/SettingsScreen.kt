@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +51,7 @@ import com.kaivylabs.kivitunerobd.core.model.UserPreferences
 import com.kaivylabs.kivitunerobd.data.preferences.UserPreferencesStore
 import com.kaivylabs.kivitunerobd.data.storage.StorageStats
 import com.kaivylabs.kivitunerobd.design.components.KiviSubpageScaffold
+import com.kaivylabs.kivitunerobd.design.components.stableNavigationBarsPadding
 import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedBadgeLabel
@@ -64,6 +64,8 @@ import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.navigation.AppRoutes
+import com.kaivylabs.kivitunerobd.transport.UsbOtgSettings
+import com.kaivylabs.kivitunerobd.transport.WifiEndpointSettings
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -76,6 +78,8 @@ fun SettingsScreen(
     appLanguage: AppLanguage,
     activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
     customProfileCount: Int = 0,
+    usbOtgSettings: UsbOtgSettings = UsbOtgSettings.defaultForProfile(activeProfile),
+    wifiEndpointSettings: WifiEndpointSettings = WifiEndpointSettings.defaultForProfile(activeProfile),
     onSelectLanguage: (AppLanguage) -> Unit,
     onOpenSubroute: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -89,6 +93,31 @@ fun SettingsScreen(
         kiviText("On", "Aktif")
     } else {
         kiviText("Off", "Mati")
+    }
+    val usbSubtitle = remember(usbOtgSettings) {
+        val modeLabel = if (usbOtgSettings.rawMode) {
+            if (usbOtgSettings.rawProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
+                "Raw FTDI (K-Line)"
+            } else {
+                "Raw FTDI (ALDL)"
+            }
+        } else {
+            "ELM327 USB"
+        }
+        val baudLabel = usbOtgSettings.preferredBaud?.let { "$it bps" } ?: "Auto-baud"
+        "$modeLabel | $baudLabel"
+    }
+    val wifiSubtitle = remember(wifiEndpointSettings) {
+        val modeLabel = if (wifiEndpointSettings.useDoipMode) "DoIP Ethernet" else "ELM327 Wi-Fi"
+        val hostLabel = wifiEndpointSettings.host.ifBlank { WifiEndpointSettings.DEFAULT_HOST }
+        val portLabel = wifiEndpointSettings.port.ifBlank {
+            if (wifiEndpointSettings.useDoipMode) {
+                WifiEndpointSettings.DEFAULT_DOIP_PORT
+            } else {
+                WifiEndpointSettings.DEFAULT_ELM_PORT
+            }
+        }
+        "$modeLabel | $hostLabel:$portLabel"
     }
 
     Column(
@@ -133,19 +162,13 @@ fun SettingsScreen(
             SettingsRowItem(
                 icon = KiviIcons.Usb,
                 title = "USB OTG & Direct Cable",
-                subtitle = kiviText(
-                    "ELM327 USB + Raw FTDI (Opel Blazer ALDL 8192 / K-Line KKL)",
-                    "ELM327 USB + Raw FTDI (Opel Blazer ALDL 8192 / K-Line KKL)"
-                ),
+                subtitle = usbSubtitle,
                 onClick = { onOpenSubroute(AppRoutes.SETTINGS_USB) }
             )
             SettingsRowItem(
                 icon = KiviIcons.Wifi,
                 title = kiviText("Wi-Fi & DoIP Adapter", "Adaptor Wi-Fi & DoIP"),
-                subtitle = kiviText(
-                    "Wi-Fi TCP (35000) & ISO 13400 DoIP Ethernet (13400)",
-                    "Wi-Fi TCP (35000) & DoIP Ethernet ISO 13400 (13400)"
-                ),
+                subtitle = wifiSubtitle,
                 onClick = { onOpenSubroute(AppRoutes.SETTINGS_WIFI) }
             )
             SettingsRowItem(
@@ -326,7 +349,7 @@ fun SettingsScreen(
 
         Spacer(
             modifier = Modifier
-                .navigationBarsPadding()
+                .stableNavigationBarsPadding()
                 .height(92.dp)
         )
     }

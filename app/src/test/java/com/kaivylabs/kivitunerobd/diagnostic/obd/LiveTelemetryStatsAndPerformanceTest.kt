@@ -9,6 +9,9 @@ import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmInitConfig
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
 import com.kaivylabs.kivitunerobd.diagnostic.pid.DecodedPidReading
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCategory
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidDefinition
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitKind
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatedElmTransport
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatorProfile
@@ -19,6 +22,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -108,5 +112,57 @@ class LiveTelemetryStatsAndPerformanceTest {
 
         assertTrue("Expected decoded readings via callback", decodedEvents.isNotEmpty())
         assertTrue(engine.snapshot.value.statsByPid.isNotEmpty())
+    }
+
+    @Test
+    fun `replaceDynamicSupportedPids purges stale custom PIDs while preserving built-in telemetry`() {
+        val store = LiveTelemetryStore()
+        val oldCustomPid = 0x9001
+        val newCustomPid = 0x9002
+        val oldDef = PidDefinition(
+            pid = oldCustomPid,
+            name = "Old Custom Signal",
+            shortName = "OLD_C",
+            category = PidCategory.ENGINE,
+            unitKind = UnitKind.PERCENT,
+            expectedDataBytes = 1,
+            decode = { 0.0 }
+        )
+        val newDef = PidDefinition(
+            pid = newCustomPid,
+            name = "New Custom Signal",
+            shortName = "NEW_C",
+            category = PidCategory.ENGINE,
+            unitKind = UnitKind.PERCENT,
+            expectedDataBytes = 1,
+            decode = { 0.0 }
+        )
+        try {
+            assertTrue(PidCatalog.isBuiltIn(0x0C))
+            assertFalse(PidCatalog.isBuiltIn(oldCustomPid))
+
+            PidCatalog.registerDynamicDefinitions(listOf(oldDef))
+            store.startSession(setOf(0x0C, oldCustomPid))
+            store.recordReadings(
+                listOf(
+                    DecodedPidReading(0x0C, "7E8", 1250.0, UnitKind.RPM, 1_000L),
+                    DecodedPidReading(oldCustomPid, "7E8", 42.0, UnitKind.PERCENT, 1_000L)
+                ),
+                sweepTimestampMs = 1_000L
+            )
+
+            PidCatalog.registerDynamicDefinitions(listOf(newDef))
+            store.replaceDynamicSupportedPids(listOf(newCustomPid), PidCatalog::isBuiltIn)
+
+            val snap = store.snapshot()
+            assertTrue(0x0C in snap.activeSupportedPids)
+            assertNotNull(snap.latestReadings[0x0C])
+            assertFalse(oldCustomPid in snap.activeSupportedPids)
+            assertNull(snap.latestReadings[oldCustomPid])
+            assertNull(snap.statsByPid[oldCustomPid])
+            assertTrue(newCustomPid in snap.activeSupportedPids)
+        } finally {
+            PidCatalog.clearDynamicDefinitions()
+        }
     }
 }

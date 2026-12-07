@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kaivylabs.kivitunerobd.core.model.ConnectionState
 import com.kaivylabs.kivitunerobd.design.components.KiviDangerButton
 import com.kaivylabs.kivitunerobd.design.components.KiviDangerOutlineButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
@@ -53,16 +54,23 @@ import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolTransportMode
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.transport.ConnectionCoordinator
 import com.kaivylabs.kivitunerobd.transport.ConnectionTarget
+import com.kaivylabs.kivitunerobd.transport.UsbOtgSettings
+import com.kaivylabs.kivitunerobd.transport.WifiEndpointSettings
 import com.kaivylabs.kivitunerobd.transport.usb.UsbOtgScanner
 import com.kaivylabs.kivitunerobd.transport.usb.UsbSerialDeviceInfo
 import com.kaivylabs.kivitunerobd.transport.wifi.WifiEndpointValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
 fun UsbOtgScreen(
     connectionCoordinator: ConnectionCoordinator,
     activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    usbSettings: UsbOtgSettings = UsbOtgSettings.defaultForProfile(activeProfile),
+    onUpdateUsbSettings: (UsbOtgSettings) -> Unit = {},
     onConnect: (ConnectionTarget, VehicleProtocolProfile) -> Deferred<ObdOutcome<AdapterInitReport>>,
     onDisconnect: () -> Unit,
     onBack: () -> Unit,
@@ -76,18 +84,9 @@ fun UsbOtgScreen(
 
     val connectionState by connectionCoordinator.connectionState.collectAsStateWithLifecycle()
     var devices by remember { mutableStateOf(scanner.scanDevices()) }
-    val initialRawMode = activeProfile.transportMode == ProtocolTransportMode.RAW_USB_ALDL ||
-        activeProfile.transportMode == ProtocolTransportMode.RAW_USB_KLINE
-    var rawMode by remember(activeProfile) { mutableStateOf(initialRawMode) }
-    var rawProfileChoice by remember(activeProfile) {
-        mutableStateOf(
-            if (activeProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) VehicleProtocolProfile.RAW_KLINE_DIRECT
-            else VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER
-        )
-    }
-    var selectedBaud by remember(activeProfile) {
-        mutableStateOf(if (initialRawMode) activeProfile.defaultBaud else null)
-    }
+    val rawMode = usbSettings.rawMode
+    val rawProfileChoice = usbSettings.rawProfile
+    val selectedBaud = usbSettings.preferredBaud
     var isBusy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
@@ -106,63 +105,71 @@ fun UsbOtgScreen(
     fun connectUsbDevice(info: UsbSerialDeviceInfo) {
         scope.launch {
             isBusy = true
-            statusMessage = if (info.hasPermission) {
-                localizedText(language, "Opening ${info.displayName}...", "Membuka ${info.displayName}...")
-            } else {
-                localizedText(language, "Requesting USB permission...", "Meminta izin USB...")
-            }
-            val granted = if (info.hasPermission) true else scanner.requestPermission(info.deviceId)
-            devices = scanner.scanDevices()
-            if (!granted) {
-                isBusy = false
+            try {
+                statusMessage = if (info.hasPermission) {
+                    localizedText(language, "Opening ${info.displayName}...", "Membuka ${info.displayName}...")
+                } else {
+                    localizedText(language, "Requesting USB permission...", "Meminta izin USB...")
+                }
+                val granted = if (info.hasPermission) true else scanner.requestPermission(info.deviceId)
+                devices = scanner.scanDevices()
+                if (!granted) {
+                    statusMessage = localizedText(
+                        language,
+                        "USB permission was not granted.",
+                        "Izin USB tidak diberikan."
+                    )
+                    return@launch
+                }
+                val chosenProfile = when {
+                    rawMode -> rawProfileChoice
+                    activeProfile.transportMode == ProtocolTransportMode.ELM327 -> activeProfile
+                    else -> VehicleProtocolProfile.OBD2_AUTO
+                }
+                val effectiveBaud = selectedBaud ?: if (rawMode) chosenProfile.defaultBaud else null
                 statusMessage = localizedText(
                     language,
-                    "USB permission was not granted.",
-                    "Izin USB tidak diberikan."
+                    "Connecting (${effectiveBaud?.toString() ?: "Auto-baud ATI"})...",
+                    "Menghubungkan (${effectiveBaud?.toString() ?: "Auto-baud ATI"})..."
                 )
-                return@launch
-            }
-            val chosenProfile = when {
-                rawMode -> rawProfileChoice
-                activeProfile.transportMode == ProtocolTransportMode.ELM327 -> activeProfile
-                else -> VehicleProtocolProfile.OBD2_AUTO
-            }
-            val effectiveBaud = selectedBaud ?: if (rawMode) chosenProfile.defaultBaud else null
-            statusMessage = localizedText(
-                language,
-                "Connecting (${effectiveBaud?.toString() ?: "Auto-baud ATI"})...",
-                "Menghubungkan (${effectiveBaud?.toString() ?: "Auto-baud ATI"})..."
-            )
-            val outcome = onConnect(
-                ConnectionTarget.UsbSerial(
-                    name = info.displayName,
-                    deviceId = info.deviceId,
-                    vendorId = info.vendorId,
-                    productId = info.productId,
-                    chipFamily = info.chipFamily,
-                    preferredBaud = effectiveBaud,
-                    rawMode = rawMode,
-                    rawProtocol = if (rawMode) rawProfileChoice else null
-                ),
-                chosenProfile
-            ).await()
-            isBusy = false
-            statusMessage = when (outcome) {
-                is ObdOutcome.Success -> localizedText(
-                    language,
-                    "Connected (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})",
-                    "Terhubung (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})"
-                )
-                is ObdOutcome.TransportFailure -> localizedText(
-                    language,
-                    "USB failed: ${outcome.reason}",
-                    "USB gagal: ${outcome.reason}"
-                )
-                else -> localizedText(
-                    language,
-                    "Adapter connected; check Connection Diagnostics for bus details.",
-                    "Adaptor terhubung; periksa Diagnostik Koneksi untuk detail bus."
-                )
+                val outcome = try {
+                    onConnect(
+                        ConnectionTarget.UsbSerial(
+                            name = info.displayName,
+                            deviceId = info.deviceId,
+                            vendorId = info.vendorId,
+                            productId = info.productId,
+                            chipFamily = info.chipFamily,
+                            preferredBaud = effectiveBaud,
+                            rawMode = rawMode,
+                            rawProtocol = if (rawMode) rawProfileChoice else null
+                        ),
+                        chosenProfile
+                    ).await()
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                    statusMessage = localizedText(language, "Connection cancelled.", "Koneksi dibatalkan.")
+                    return@launch
+                }
+                statusMessage = when (outcome) {
+                    is ObdOutcome.Success -> localizedText(
+                        language,
+                        "Connected (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})",
+                        "Terhubung (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})"
+                    )
+                    is ObdOutcome.TransportFailure -> localizedText(
+                        language,
+                        "USB failed: ${outcome.reason}",
+                        "USB gagal: ${outcome.reason}"
+                    )
+                    else -> localizedText(
+                        language,
+                        "Adapter connected; check Connection Diagnostics for bus details.",
+                        "Adaptor terhubung; periksa Diagnostik Koneksi untuk detail bus."
+                    )
+                }
+            } finally {
+                isBusy = false
             }
         }
     }
@@ -193,11 +200,10 @@ fun UsbOtgScreen(
                 enabled = !isBusy,
                 modifier = Modifier.weight(1f)
             )
-            if (connectionState.isSessionActive) {
+            if (connectionState != ConnectionState.Disconnected) {
                 KiviDangerOutlineButton(
                     text = kiviText("Disconnect", "Putuskan"),
                     onClick = onDisconnect,
-                    enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -248,8 +254,14 @@ fun UsbOtgScreen(
                                     shape = CircleShape
                                 )
                                 .clickable(role = Role.RadioButton) {
-                                    rawMode = isRaw
-                                    selectedBaud = if (isRaw) rawProfileChoice.defaultBaud else null
+                                    if (rawMode != isRaw) {
+                                        onUpdateUsbSettings(
+                                            usbSettings.copy(
+                                                rawMode = isRaw,
+                                                preferredBaud = if (isRaw) rawProfileChoice.defaultBaud else null
+                                            )
+                                        )
+                                    }
                                 }
                                 .padding(horizontal = 10.dp),
                             contentAlignment = Alignment.Center
@@ -291,8 +303,15 @@ fun UsbOtgScreen(
                             .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
                             .border(1.dp, if (active) colors.accent else colors.border, KiviShapes.Small)
                             .clickable(role = Role.RadioButton) {
-                                rawProfileChoice = prof
-                                selectedBaud = prof.defaultBaud
+                                if (rawProfileChoice != prof || !rawMode) {
+                                    onUpdateUsbSettings(
+                                        usbSettings.copy(
+                                            rawMode = true,
+                                            rawProfile = prof,
+                                            preferredBaud = prof.defaultBaud
+                                        )
+                                    )
+                                }
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -359,7 +378,9 @@ fun UsbOtgScreen(
                                 .clip(CircleShape)
                                 .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
                                 .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
-                                .clickable(role = Role.RadioButton) { selectedBaud = baud }
+                                .clickable(role = Role.RadioButton) {
+                                    onUpdateUsbSettings(usbSettings.copy(preferredBaud = baud))
+                                }
                                 .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -381,9 +402,9 @@ fun UsbOtgScreen(
             }
             val baudHint = when (selectedBaud) {
                 null -> kiviText("Active: Auto-baud ATI scan", "Aktif: Auto-baud ATI otomatis")
-                8192 -> "Active: 8192 bps (GM ALDL OBD-I)"
-                10400 -> "Active: 10400 bps (ISO 9141 / KWP2000)"
-                else -> "Active: $selectedBaud bps"
+                8192 -> kiviText("Active: 8192 bps (GM ALDL OBD-I)", "Aktif: 8192 bps (GM ALDL OBD-I)")
+                10400 -> kiviText("Active: 10400 bps (ISO 9141 / KWP2000)", "Aktif: 10400 bps (ISO 9141 / KWP2000)")
+                else -> kiviText("Active: $selectedBaud bps", "Aktif: $selectedBaud bps")
             }
             Text(
                 text = baudHint,
@@ -453,6 +474,8 @@ fun UsbOtgScreen(
 fun WifiTcpScreen(
     connectionCoordinator: ConnectionCoordinator,
     activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    wifiSettings: WifiEndpointSettings = WifiEndpointSettings.defaultForProfile(activeProfile),
+    onUpdateWifiSettings: (WifiEndpointSettings) -> Unit = {},
     onConnect: (ConnectionTarget, VehicleProtocolProfile) -> Deferred<ObdOutcome<AdapterInitReport>>,
     onDiscoverDoip: suspend () -> List<DoipVehicleAnnouncement> = { emptyList() },
     onDisconnect: () -> Unit,
@@ -464,11 +487,10 @@ fun WifiTcpScreen(
     val language = LocalAppLanguage.current
     val connectionState by connectionCoordinator.connectionState.collectAsStateWithLifecycle()
 
-    val startDoip = activeProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS
-    var useDoipMode by remember(activeProfile) { mutableStateOf(startDoip) }
-    var hostInput by remember(startDoip) { mutableStateOf("192.168.0.10") }
-    var portInput by remember(startDoip) { mutableStateOf(if (startDoip) "13400" else "35000") }
-    var ecuLogicalHex by remember { mutableStateOf("1000") }
+    val useDoipMode = wifiSettings.useDoipMode
+    val hostInput = wifiSettings.host
+    val portInput = wifiSettings.port
+    val ecuLogicalHex = wifiSettings.ecuLogicalHex
     var doipTargets by remember { mutableStateOf<List<DoipVehicleAnnouncement>>(emptyList()) }
     var isBusy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -484,39 +506,48 @@ fun WifiTcpScreen(
         val parsedEcuAddr = ecuLogicalHex.trim().toIntOrNull(16) ?: 0x1000
         scope.launch {
             isBusy = true
-            statusMessage = localizedText(
-                language,
-                if (useDoipMode) "Activating DoIP on $host:$port..." else "Connecting to $host:$port (binding to Wi-Fi network)...",
-                if (useDoipMode) "Mengaktifkan DoIP di $host:$port..." else "Menghubungkan ke $host:$port (mengikat jaringan Wi-Fi)..."
-            )
-            val target = if (useDoipMode) {
-                ConnectionTarget.DoipEthernet(host = host, port = port, ecuAddress = parsedEcuAddr)
-            } else {
-                ConnectionTarget.WifiTcp(host = host, port = port)
-            }
-            val targetProf = when {
-                useDoipMode -> VehicleProtocolProfile.DOIP_ETHERNET_UDS
-                activeProfile.transportMode == ProtocolTransportMode.ELM327 -> activeProfile
-                else -> VehicleProtocolProfile.OBD2_AUTO
-            }
-            val outcome = onConnect(target, targetProf).await()
-            isBusy = false
-            statusMessage = when (outcome) {
-                is ObdOutcome.Success -> localizedText(
+            try {
+                statusMessage = localizedText(
                     language,
-                    "Connected (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})",
-                    "Terhubung (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})"
+                    if (useDoipMode) "Activating DoIP on $host:$port..." else "Connecting to $host:$port (binding to Wi-Fi network)...",
+                    if (useDoipMode) "Mengaktifkan DoIP di $host:$port..." else "Menghubungkan ke $host:$port (mengikat jaringan Wi-Fi)..."
                 )
-                is ObdOutcome.TransportFailure -> localizedText(
-                    language,
-                    "TCP failed: ${outcome.reason}",
-                    "TCP gagal: ${outcome.reason}"
-                )
-                else -> localizedText(
-                    language,
-                    "Adapter connected; check Connection Diagnostics for bus details.",
-                    "Adaptor terhubung; periksa Diagnostik Koneksi untuk detail bus."
-                )
+                val target = if (useDoipMode) {
+                    ConnectionTarget.DoipEthernet(host = host, port = port, ecuAddress = parsedEcuAddr)
+                } else {
+                    ConnectionTarget.WifiTcp(host = host, port = port)
+                }
+                val targetProf = when {
+                    useDoipMode -> VehicleProtocolProfile.DOIP_ETHERNET_UDS
+                    activeProfile.transportMode == ProtocolTransportMode.ELM327 -> activeProfile
+                    else -> VehicleProtocolProfile.OBD2_AUTO
+                }
+                val outcome = try {
+                    onConnect(target, targetProf).await()
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                    statusMessage = localizedText(language, "Connection cancelled.", "Koneksi dibatalkan.")
+                    return@launch
+                }
+                statusMessage = when (outcome) {
+                    is ObdOutcome.Success -> localizedText(
+                        language,
+                        "Connected (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})",
+                        "Terhubung (${outcome.value.protocolDescription ?: outcome.value.protocol.displayName})"
+                    )
+                    is ObdOutcome.TransportFailure -> localizedText(
+                        language,
+                        "TCP failed: ${outcome.reason}",
+                        "TCP gagal: ${outcome.reason}"
+                    )
+                    else -> localizedText(
+                        language,
+                        "Adapter connected; check Connection Diagnostics for bus details.",
+                        "Adaptor terhubung; periksa Diagnostik Koneksi untuk detail bus."
+                    )
+                }
+            } finally {
+                isBusy = false
             }
         }
     }
@@ -567,8 +598,18 @@ fun WifiTcpScreen(
                                 shape = CircleShape
                             )
                             .clickable(role = Role.RadioButton) {
-                                useDoipMode = isDoip
-                                portInput = if (isDoip) "13400" else "35000"
+                                if (useDoipMode != isDoip) {
+                                    onUpdateWifiSettings(
+                                        wifiSettings.copy(
+                                            useDoipMode = isDoip,
+                                            port = if (isDoip) {
+                                                WifiEndpointSettings.DEFAULT_DOIP_PORT
+                                            } else {
+                                                WifiEndpointSettings.DEFAULT_ELM_PORT
+                                            }
+                                        )
+                                    )
+                                }
                             }
                             .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
@@ -593,13 +634,16 @@ fun WifiTcpScreen(
                 onClick = {
                     scope.launch {
                         isBusy = true
-                        statusMessage = localizedText(language, "Broadcasting DoIP UDP 13400...", "Memindai broadcast DoIP UDP 13400...")
-                        doipTargets = onDiscoverDoip()
-                        isBusy = false
-                        statusMessage = if (doipTargets.isEmpty()) {
-                            localizedText(language, "No DoIP gateways responded on LAN.", "Tidak ada gateway DoIP merespons di jaringan.")
-                        } else {
-                            localizedText(language, "Found ${doipTargets.size} DoIP vehicle(s).", "Ditemukan ${doipTargets.size} kendaraan DoIP.")
+                        try {
+                            statusMessage = localizedText(language, "Broadcasting DoIP UDP 13400...", "Memindai broadcast DoIP UDP 13400...")
+                            doipTargets = onDiscoverDoip()
+                            statusMessage = if (doipTargets.isEmpty()) {
+                                localizedText(language, "No DoIP gateways responded on LAN.", "Tidak ada gateway DoIP merespons di jaringan.")
+                            } else {
+                                localizedText(language, "Found ${doipTargets.size} DoIP vehicle(s).", "Ditemukan ${doipTargets.size} kendaraan DoIP.")
+                            }
+                        } finally {
+                            isBusy = false
                         }
                     }
                 },
@@ -610,16 +654,24 @@ fun WifiTcpScreen(
                 KiviSecondaryButton(
                     text = "${ann.hostAddress}: LA 0x${ann.logicalAddress.toString(16).uppercase()} (${ann.vin ?: ann.eidHex})",
                     onClick = {
-                        hostInput = ann.hostAddress
-                        portInput = "13400"
-                        ecuLogicalHex = ann.logicalAddress.toString(16).uppercase().padStart(4, '0')
+                        onUpdateWifiSettings(
+                            wifiSettings.copy(
+                                host = ann.hostAddress,
+                                port = WifiEndpointSettings.DEFAULT_DOIP_PORT,
+                                ecuLogicalHex = ann.logicalAddress.toString(16).uppercase().padStart(4, '0')
+                            )
+                        )
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
             KiviTextField(
                 value = ecuLogicalHex,
-                onValueChange = { ecuLogicalHex = it.filter { ch -> ch.isDigit() || ch.uppercaseChar() in 'A'..'F' }.uppercase().take(4) },
+                onValueChange = {
+                    onUpdateWifiSettings(
+                        wifiSettings.copy(ecuLogicalHex = WifiEndpointSettings.sanitizeEcuHex(it))
+                    )
+                },
                 label = kiviText("ECU Logical Address (Hex)", "Alamat Logis ECU (Hex)"),
                 placeholder = "1000",
                 singleLine = true
@@ -633,8 +685,12 @@ fun WifiTcpScreen(
                     KiviSecondaryButton(
                         text = "${preset.host}:${preset.port}",
                         onClick = {
-                            hostInput = preset.host
-                            portInput = preset.port.toString()
+                            onUpdateWifiSettings(
+                                wifiSettings.copy(
+                                    host = preset.host,
+                                    port = preset.port.toString()
+                                )
+                            )
                         },
                         enabled = !isBusy,
                         modifier = Modifier.weight(1f)
@@ -645,7 +701,7 @@ fun WifiTcpScreen(
 
         KiviTextField(
             value = hostInput,
-            onValueChange = { hostInput = it },
+            onValueChange = { onUpdateWifiSettings(wifiSettings.copy(host = it)) },
             label = kiviText("Adapter IP / Host", "IP / Host Adaptor"),
             placeholder = "192.168.0.10",
             singleLine = true
@@ -653,7 +709,11 @@ fun WifiTcpScreen(
 
         KiviTextField(
             value = portInput,
-            onValueChange = { portInput = it.filter { ch -> ch.isDigit() } },
+            onValueChange = {
+                onUpdateWifiSettings(
+                    wifiSettings.copy(port = it.filter { ch -> ch.isDigit() })
+                )
+            },
             label = kiviText("TCP Port", "Port TCP"),
             placeholder = if (useDoipMode) "13400" else "35000",
             singleLine = true,
@@ -664,11 +724,10 @@ fun WifiTcpScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (connectionState.isSessionActive) {
+            if (connectionState != ConnectionState.Disconnected) {
                 KiviDangerButton(
                     text = kiviText("Disconnect", "Putuskan"),
                     onClick = onDisconnect,
-                    enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 )
             }

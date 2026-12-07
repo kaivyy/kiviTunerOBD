@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
@@ -280,7 +281,7 @@ fun MultiParameterLineChart(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "Normalized Multi-Parameter Trend",
+            text = kiviText("Normalized Multi-Parameter Trend", "Grafik Tren Multi-Parameter"),
             style = KiviTypography.sectionTitle,
             color = colors.textPrimary
         )
@@ -318,7 +319,10 @@ fun MultiParameterLineChart(
         if (!hasEnoughPoints) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Collecting samples from ECU... Graph renders automatically once 2 or more samples arrive.",
+                text = kiviText(
+                    "Collecting samples from ECU... Graph renders automatically once 2 or more samples arrive.",
+                    "Mengumpulkan sampel dari ECU... Grafik tampil otomatis setelah 2 sampel atau lebih diterima."
+                ),
                 style = KiviTypography.body,
                 color = colors.textSecondary
             )

@@ -74,13 +74,15 @@ fun BluetoothClassicScreen(
     connectionCoordinator: ConnectionCoordinator,
     onConnect: (ConnectionTarget) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDisconnect: () -> Unit = {}
 ) {
     val colors = KiviTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
     val connectionState by connectionCoordinator.connectionState.collectAsStateWithLifecycle()
+    val isConnecting = connectionState is ConnectionState.Connecting
 
     var hasConnectPerm by remember { mutableStateOf(BluetoothPermissions.hasConnectPermission(context)) }
     var hasScanPerm by remember { mutableStateOf(BluetoothPermissions.hasScanPermissions(context)) }
@@ -194,6 +196,24 @@ fun BluetoothClassicScreen(
             Text(msg, style = KiviTypography.caption, color = colors.warning)
         }
 
+        if (connectionState != ConnectionState.Disconnected) {
+            if (isConnecting) {
+                Text(
+                    text = kiviText(
+                        "Connecting to ${(connectionState as ConnectionState.Connecting).transportLabel}...",
+                        "Menghubungkan ke ${(connectionState as ConnectionState.Connecting).transportLabel}..."
+                    ),
+                    style = KiviTypography.caption,
+                    color = colors.accentHighlight
+                )
+            }
+            KiviDangerOutlineButton(
+                text = kiviText("Disconnect", "Putuskan"),
+                onClick = onDisconnect,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         if (pairedDevices.isNotEmpty()) {
             Text(
                 kiviText("Paired Devices", "Perangkat Terpasang"),
@@ -201,7 +221,7 @@ fun BluetoothClassicScreen(
                 color = colors.textPrimary
             )
             pairedDevices.forEach { device ->
-                DevicePickerRow(device = device) {
+                DevicePickerRow(device = device, enabled = !isConnecting) {
                     scanJob?.cancel()
                     isScanning = false
                     onConnect(ConnectionTarget.BluetoothClassic(device.name, device.address))
@@ -216,7 +236,7 @@ fun BluetoothClassicScreen(
                 color = colors.textPrimary
             )
             nearbyDevices.forEach { device ->
-                DevicePickerRow(device = device) {
+                DevicePickerRow(device = device, enabled = !isConnecting) {
                     scanJob?.cancel()
                     isScanning = false
                     onConnect(ConnectionTarget.BluetoothClassic(device.name, device.address))
@@ -231,13 +251,15 @@ fun BleAdapterScreen(
     connectionCoordinator: ConnectionCoordinator,
     onConnect: (ConnectionTarget) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDisconnect: () -> Unit = {}
 ) {
     val colors = KiviTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
     val connectionState by connectionCoordinator.connectionState.collectAsStateWithLifecycle()
+    val isConnecting = connectionState is ConnectionState.Connecting
 
     var hasScanPerm by remember { mutableStateOf(BluetoothPermissions.hasScanPermissions(context)) }
     var devices by remember { mutableStateOf<List<AdapterDevice>>(emptyList()) }
@@ -339,6 +361,24 @@ fun BleAdapterScreen(
             Text(msg, style = KiviTypography.caption, color = colors.warning)
         }
 
+        if (connectionState != ConnectionState.Disconnected) {
+            if (isConnecting) {
+                Text(
+                    text = kiviText(
+                        "Connecting to ${(connectionState as ConnectionState.Connecting).transportLabel}...",
+                        "Menghubungkan ke ${(connectionState as ConnectionState.Connecting).transportLabel}..."
+                    ),
+                    style = KiviTypography.caption,
+                    color = colors.accentHighlight
+                )
+            }
+            KiviDangerOutlineButton(
+                text = kiviText("Disconnect", "Putuskan"),
+                onClick = onDisconnect,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         if (likelyObd.isNotEmpty()) {
             Text(
                 kiviText("OBD-II Adapters", "Adaptor OBD-II"),
@@ -346,7 +386,7 @@ fun BleAdapterScreen(
                 color = colors.textPrimary
             )
             likelyObd.forEach { device ->
-                DevicePickerRow(device = device) {
+                DevicePickerRow(device = device, enabled = !isConnecting) {
                     scanJob?.cancel()
                     isScanning = false
                     onConnect(ConnectionTarget.Ble(device.name, device.address))
@@ -361,7 +401,7 @@ fun BleAdapterScreen(
                 color = colors.textSecondary
             )
             otherDevices.forEach { device ->
-                DevicePickerRow(device = device) {
+                DevicePickerRow(device = device, enabled = !isConnecting) {
                     scanJob?.cancel()
                     isScanning = false
                     onConnect(ConnectionTarget.Ble(device.name, device.address))
@@ -521,6 +561,7 @@ fun ConnectionDiagnosticsScreen(
                     )
                 }
                 if (state.isSessionActive) {
+                    val isCheckingCap = capabilityStatus != null
                     KiviPrimaryButton(
                         text = kiviText("Verify Adapter", "Uji Adaptor"),
                         onClick = {
@@ -530,10 +571,15 @@ fun ConnectionDiagnosticsScreen(
                                     "Probing AT commands...",
                                     "Memeriksa dukungan perintah AT..."
                                 )
-                                connectionCoordinator.runCapabilityCheck()
-                                capabilityStatus = null
+                                try {
+                                    connectionCoordinator.runCapabilityCheck()
+                                } finally {
+                                    capabilityStatus = null
+                                }
                             }
                         },
+                        enabled = !isCheckingCap,
+                        loading = isCheckingCap,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -720,6 +766,7 @@ fun ConnectionDiagnosticsScreen(
                 SimulatorProfile.J1939_HEAVY_DUTY,
                 SimulatorProfile.DOIP_MODERN_UDS
             )
+            val isSimConnecting = state is ConnectionState.Connecting
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -727,7 +774,7 @@ fun ConnectionDiagnosticsScreen(
                     .clip(KiviShapes.Small)
                     .background(colors.surface)
                     .border(1.dp, colors.border, KiviShapes.Small)
-                    .clickable(role = Role.Button) {
+                    .clickable(enabled = !isSimConnecting, role = Role.Button) {
                         onConnect(
                             ConnectionTarget.Simulator(
                                 profile = item.profile,
@@ -793,52 +840,58 @@ fun ProtocolPickerScreen(
     var initDraft by remember(customInitString) { mutableStateOf(customInitString) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showRawElmList by remember { mutableStateOf(false) }
+    var isImporting by remember { mutableStateOf(false) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val readResult = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val sizeLimit = 512 * 1024
-                        val fileName = queryDisplayName(context, uri) ?: "imported_profile"
-                        val content = context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val out = java.io.ByteArrayOutputStream()
-                            val buf = ByteArray(4096)
-                            var total = 0
-                            while (true) {
-                                val read = stream.read(buf)
-                                if (read <= 0) break
-                                total += read
-                                require(total <= sizeLimit) { "File exceeds 512 KB limit." }
-                                out.write(buf, 0, read)
-                            }
-                            out.toByteArray().toString(Charsets.UTF_8)
-                        } ?: error("Unable to read selected file.")
-                        fileName to content
+                isImporting = true
+                try {
+                    val readResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val sizeLimit = 512 * 1024
+                            val fileName = queryDisplayName(context, uri) ?: "imported_profile"
+                            val content = context.contentResolver.openInputStream(uri)?.use { stream ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(4096)
+                                var total = 0
+                                while (true) {
+                                    val read = stream.read(buf)
+                                    if (read <= 0) break
+                                    total += read
+                                    require(total <= sizeLimit) { "File exceeds 512 KB limit." }
+                                    out.write(buf, 0, read)
+                                }
+                                out.toByteArray().toString(Charsets.UTF_8)
+                            } ?: error("Unable to read selected file.")
+                            fileName to content
+                        }
                     }
-                }
-                readResult.onSuccess { (fileName, text) ->
-                    onImportCustomFile(fileName, text).onSuccess { rec ->
-                        statusMessage = localizedText(
-                            language,
-                            "Imported ${rec.kind} profile: ${rec.name}",
-                            "Berhasil mengimpor profil ${rec.kind}: ${rec.name}"
-                        )
+                    readResult.onSuccess { (fileName, text) ->
+                        onImportCustomFile(fileName, text).onSuccess { rec ->
+                            statusMessage = localizedText(
+                                language,
+                                "Imported ${rec.kind} profile: ${rec.name}",
+                                "Berhasil mengimpor profil ${rec.kind}: ${rec.name}"
+                            )
+                        }.onFailure { err ->
+                            statusMessage = localizedText(
+                                language,
+                                "Import error: ${err.message}",
+                                "Gagal impor: ${err.message}"
+                            )
+                        }
                     }.onFailure { err ->
                         statusMessage = localizedText(
                             language,
-                            "Import error: ${err.message}",
-                            "Gagal impor: ${err.message}"
+                            "File read error: ${err.message}",
+                            "Gagal membaca file: ${err.message}"
                         )
                     }
-                }.onFailure { err ->
-                    statusMessage = localizedText(
-                        language,
-                        "File read error: ${err.message}",
-                        "Gagal membaca file: ${err.message}"
-                    )
+                } finally {
+                    isImporting = false
                 }
             }
         }
@@ -1004,8 +1057,14 @@ fun ProtocolPickerScreen(
                 color = colors.textSecondary
             )
             KiviPrimaryButton(
-                text = kiviText("Import .ADX or OBDb .JSON", "Impor File .ADX atau .JSON OBDb"),
+                text = if (isImporting) {
+                    kiviText("Importing...", "Mengimpor...")
+                } else {
+                    kiviText("Import .ADX or OBDb .JSON", "Impor File .ADX atau .JSON OBDb")
+                },
                 onClick = { filePickerLauncher.launch(arrayOf("application/json", "text/xml", "application/xml", "*/*")) },
+                enabled = !isImporting,
+                loading = isImporting,
                 modifier = Modifier.fillMaxWidth()
             )
             customProfiles.forEach { rec ->
@@ -1123,6 +1182,7 @@ private data class SimulatorProfileSpec(
 @Composable
 private fun DevicePickerRow(
     device: AdapterDevice,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val colors = KiviTheme.colors
@@ -1133,7 +1193,7 @@ private fun DevicePickerRow(
             .clip(KiviShapes.Small)
             .background(colors.surface)
             .border(1.dp, colors.border, KiviShapes.Small)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween

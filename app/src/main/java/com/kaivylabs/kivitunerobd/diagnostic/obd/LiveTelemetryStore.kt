@@ -247,6 +247,26 @@ class LiveTelemetryStore(
         dropped.removeAll(pids.toSet())
     }
 
+    /**
+     * Replaces all dynamically registered custom PIDs (e.g. from .adx / OBDb imports)
+     * while preserving built-in ECU PIDs and historical telemetry for standard channels.
+     */
+    fun replaceDynamicSupportedPids(
+        newDynamicPids: Collection<Int>,
+        isBuiltIn: (Int) -> Boolean
+    ) = synchronized(lock) {
+        supported.removeAll { !isBuiltIn(it) }
+        dropped.removeAll { !isBuiltIn(it) }
+        consecutiveMisses.keys.removeAll { !isBuiltIn(it) }
+        readings.keys.removeAll { !isBuiltIn(it) }
+        ringBuffers.keys.removeAll { !isBuiltIn(it) }
+        accumulators.keys.removeAll { !isBuiltIn(it) }
+        if (newDynamicPids.isNotEmpty()) {
+            supported.addAll(newDynamicPids)
+            dropped.removeAll(newDynamicPids.toSet())
+        }
+    }
+
     fun activeCandidates(): Set<Int> = synchronized(lock) {
         (supported - dropped).toSet()
     }

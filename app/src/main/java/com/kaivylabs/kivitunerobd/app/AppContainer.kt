@@ -50,6 +50,8 @@ import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessReport
 import com.kaivylabs.kivitunerobd.transport.ConnectionCoordinator
 import com.kaivylabs.kivitunerobd.transport.ConnectionTarget
+import com.kaivylabs.kivitunerobd.transport.UsbOtgSettings
+import com.kaivylabs.kivitunerobd.transport.WifiEndpointSettings
 import com.kaivylabs.kivitunerobd.transport.ble.BleGattTransport
 import com.kaivylabs.kivitunerobd.transport.bluetooth.BluetoothClassicTransport
 import com.kaivylabs.kivitunerobd.transport.doip.DoipTcpTransport
@@ -62,6 +64,7 @@ import java.io.OutputStreamWriter
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -198,6 +201,22 @@ class AppContainer(appContext: Context) {
     )
     val activeProfile: StateFlow<VehicleProtocolProfile> = _activeProfile.asStateFlow()
 
+    private val _usbOtgSettings = MutableStateFlow(
+        UsbOtgSettings.decode(
+            raw = runCatching { storageRepository.loadAppSettingSync(SETTING_USB_OTG_CONFIG) }.getOrNull(),
+            fallbackProfile = _activeProfile.value
+        )
+    )
+    val usbOtgSettings: StateFlow<UsbOtgSettings> = _usbOtgSettings.asStateFlow()
+
+    private val _wifiEndpointSettings = MutableStateFlow(
+        WifiEndpointSettings.decode(
+            raw = runCatching { storageRepository.loadAppSettingSync(SETTING_WIFI_ENDPOINT_CONFIG) }.getOrNull(),
+            fallbackProfile = _activeProfile.value
+        )
+    )
+    val wifiEndpointSettings: StateFlow<WifiEndpointSettings> = _wifiEndpointSettings.asStateFlow()
+
     private val _customInitString = MutableStateFlow(
         runCatching { storageRepository.loadAppSettingSync(SETTING_CUSTOM_INIT) }.getOrNull().orEmpty()
     )
@@ -205,6 +224,27 @@ class AppContainer(appContext: Context) {
 
     private val _customProfiles = MutableStateFlow<List<CustomDefinitionRecord>>(emptyList())
     val customProfiles: StateFlow<List<CustomDefinitionRecord>> = _customProfiles.asStateFlow()
+
+    private val _activeCustomProfileId = MutableStateFlow<String?>(null)
+    val activeCustomProfileId: StateFlow<String?> = _activeCustomProfileId.asStateFlow()
+
+    @Volatile
+    private var userChangedLanguage: Boolean = false
+
+    @Volatile
+    private var userChangedProfile: Boolean = false
+
+    @Volatile
+    private var userChangedCustomInit: Boolean = false
+
+    @Volatile
+    private var userChangedUsbSettings: Boolean = false
+
+    @Volatile
+    private var userChangedWifiSettings: Boolean = false
+
+    @Volatile
+    private var userChangedCustomProfile: Boolean = false
 
     @Volatile
     private var activeCustomAdx: AdxProfile? = null
@@ -242,6 +282,7 @@ class AppContainer(appContext: Context) {
     val recordingState: StateFlow<RecordingState> = telemetryRecorder.recordingState
 
     private val sessionPersistenceMutex = Mutex()
+    private val recordingTransitionMutex = Mutex()
     private var activeSessionRecordId: String? = null
     private var diagnosticJob: Job? = null
 
@@ -275,24 +316,32 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             val prefs = runCatching { userPreferencesStore.preferences.first() }.getOrNull()
             val storedLanguage = runCatching { storageRepository.loadAppSetting(SETTING_APP_LANGUAGE) }.getOrNull()
-            if (storedLanguage == null && prefs != null && prefs.language != AppLanguage.ENGLISH) {
+            if (storedLanguage == null && !userChangedLanguage && prefs != null && prefs.language != AppLanguage.ENGLISH) {
                 storageRepository.saveAppSetting(SETTING_APP_LANGUAGE, prefs.language.code)
                 _appLanguage.value = prefs.language
             }
             val storedProfileSetting = runCatching { storageRepository.loadAppSetting(SETTING_PROTOCOL_PROFILE) }.getOrNull()
+            val storedUsbSetting = runCatching { storageRepository.loadAppSetting(SETTING_USB_OTG_CONFIG) }.getOrNull()
+            val storedWifiSetting = runCatching { storageRepository.loadAppSetting(SETTING_WIFI_ENDPOINT_CONFIG) }.getOrNull()
             if (prefs != null) {
                 val prof = VehicleProtocolProfile.fromId(prefs.protocolProfileId)
-                if (storedProfileSetting == null) {
+                if (!userChangedProfile && storedProfileSetting == null) {
                     _activeProfile.value = prof
                 }
-                if (storageRepository.loadAppSetting(SETTING_CUSTOM_INIT) == null && prefs.customInitCommands.isNotBlank()) {
+                if (!userChangedCustomInit &&
+                    storageRepository.loadAppSetting(SETTING_CUSTOM_INIT) == null &&
+                    prefs.customInitCommands.isNotBlank()
+                ) {
                     _customInitString.value = prefs.customInitCommands
                 }
             }
             val loadedCustom = storageRepository.listCustomProfiles()
             _customProfiles.value = loadedCustom
-            val activeCustomId = prefs?.activeCustomProfileId
-            applyLoadedCustomProfile(loadedCustom.firstOrNull { it.id == activeCustomId })
+            if (!userChangedCustomProfile) {
+                val activeCustomId = prefs?.activeCustomProfileId?.takeIf { id -> loadedCustom.any { it.id == id } }
+                _activeCustomProfileId.value = activeCustomId
+                applyLoadedCustomProfile(loadedCustom.firstOrNull { it.id == activeCustomId })
+            }
 
             if (prefs != null && prefs.retentionPolicy != DataRetentionPolicy.UNLIMITED) {
                 storageRepository.pruneByPolicy(prefs.retentionPolicy, System.currentTimeMillis())
@@ -304,10 +353,18 @@ class AppContainer(appContext: Context) {
             if (_vehicles.value.isEmpty() && loadedVehicles.isNotEmpty()) {
                 _vehicles.value = loadedVehicles
                 _activeVehicleId.value = loadedActiveId
-                if (storedProfileSetting == null) {
+                if (!userChangedProfile && storedProfileSetting == null) {
                     loadedVehicles.firstOrNull { it.id == loadedActiveId }?.protocolProfileId?.let { vpId ->
                         _activeProfile.value = VehicleProtocolProfile.fromId(vpId)
                     }
+                }
+            }
+            if (!userChangedProfile && storedProfileSetting == null) {
+                if (!userChangedUsbSettings && storedUsbSetting == null) {
+                    _usbOtgSettings.value = UsbOtgSettings.defaultForProfile(_activeProfile.value)
+                }
+                if (!userChangedWifiSettings && storedWifiSetting == null) {
+                    _wifiEndpointSettings.value = WifiEndpointSettings.defaultForProfile(_activeProfile.value)
                 }
             }
             refreshHistoryAndStatsLocked()
@@ -315,6 +372,7 @@ class AppContainer(appContext: Context) {
     }
 
     fun setAppLanguage(language: AppLanguage) {
+        userChangedLanguage = true
         _appLanguage.value = language
         appScope.launch {
             storageRepository.saveAppSetting(SETTING_APP_LANGUAGE, language.code)
@@ -322,15 +380,60 @@ class AppContainer(appContext: Context) {
         }
     }
 
-    fun setVehicleProtocolProfile(profile: VehicleProtocolProfile) {
+    fun setVehicleProtocolProfile(
+        profile: VehicleProtocolProfile,
+        syncTransportDefaults: Boolean = true
+    ) {
+        userChangedProfile = true
         _activeProfile.value = profile
+        val syncedUsb = if (syncTransportDefaults) {
+            _usbOtgSettings.value.syncedWithProfile(profile)
+                .takeIf { it != _usbOtgSettings.value }
+                ?.also {
+                    userChangedUsbSettings = true
+                    _usbOtgSettings.value = it
+                }
+        } else {
+            null
+        }
+        val syncedWifi = if (syncTransportDefaults) {
+            _wifiEndpointSettings.value.syncedWithProfile(profile)
+                .takeIf { it != _wifiEndpointSettings.value }
+                ?.also {
+                    userChangedWifiSettings = true
+                    _wifiEndpointSettings.value = it
+                }
+        } else {
+            null
+        }
         appScope.launch {
             storageRepository.saveAppSetting(SETTING_PROTOCOL_PROFILE, profile.id)
             userPreferencesStore.setProtocolProfileId(profile.id)
+            syncedUsb?.let { storageRepository.saveAppSetting(SETTING_USB_OTG_CONFIG, it.encode()) }
+            syncedWifi?.let { storageRepository.saveAppSetting(SETTING_WIFI_ENDPOINT_CONFIG, it.encode()) }
+        }
+    }
+
+    fun setUsbOtgSettings(settings: UsbOtgSettings) {
+        userChangedUsbSettings = true
+        if (_usbOtgSettings.value == settings) return
+        _usbOtgSettings.value = settings
+        appScope.launch {
+            storageRepository.saveAppSetting(SETTING_USB_OTG_CONFIG, settings.encode())
+        }
+    }
+
+    fun setWifiEndpointSettings(settings: WifiEndpointSettings) {
+        userChangedWifiSettings = true
+        if (_wifiEndpointSettings.value == settings) return
+        _wifiEndpointSettings.value = settings
+        appScope.launch {
+            storageRepository.saveAppSetting(SETTING_WIFI_ENDPOINT_CONFIG, settings.encode())
         }
     }
 
     fun setCustomInitString(raw: String) {
+        userChangedCustomInit = true
         _customInitString.value = raw
         appScope.launch {
             storageRepository.saveAppSetting(SETTING_CUSTOM_INIT, raw)
@@ -351,9 +454,11 @@ class AppContainer(appContext: Context) {
                     byteSize = trimmed.toByteArray(Charsets.UTF_8).size,
                     updatedAtMs = System.currentTimeMillis()
                 )
+                userChangedCustomProfile = true
                 storageRepository.upsertCustomProfile(rec)
                 userPreferencesStore.setActiveCustomProfileId(rec.id)
                 _customProfiles.value = storageRepository.listCustomProfiles()
+                _activeCustomProfileId.value = rec.id
                 applyLoadedCustomProfile(rec)
                 refreshHistoryAndStatsLocked()
                 rec
@@ -368,9 +473,11 @@ class AppContainer(appContext: Context) {
                     byteSize = trimmed.toByteArray(Charsets.UTF_8).size,
                     updatedAtMs = System.currentTimeMillis()
                 )
+                userChangedCustomProfile = true
                 storageRepository.upsertCustomProfile(rec)
                 userPreferencesStore.setActiveCustomProfileId(rec.id)
                 _customProfiles.value = storageRepository.listCustomProfiles()
+                _activeCustomProfileId.value = rec.id
                 applyLoadedCustomProfile(rec)
                 refreshHistoryAndStatsLocked()
                 rec
@@ -379,7 +486,9 @@ class AppContainer(appContext: Context) {
     }
 
     fun selectCustomProfile(id: String?) {
+        userChangedCustomProfile = true
         val rec = _customProfiles.value.firstOrNull { it.id == id }
+        _activeCustomProfileId.value = rec?.id
         applyLoadedCustomProfile(rec)
         appScope.launch {
             userPreferencesStore.setActiveCustomProfileId(rec?.id)
@@ -387,13 +496,22 @@ class AppContainer(appContext: Context) {
     }
 
     fun deleteCustomProfile(id: String) {
+        userChangedCustomProfile = true
+        val deletingActive = _activeCustomProfileId.value == id
+        if (deletingActive) {
+            _activeCustomProfileId.value = null
+            applyLoadedCustomProfile(null)
+        }
         appScope.launch {
             storageRepository.deleteCustomProfile(id)
             val remaining = storageRepository.listCustomProfiles()
             _customProfiles.value = remaining
-            if (userPreferencesStore.preferences.first().activeCustomProfileId == id) {
+            if (deletingActive || userPreferencesStore.preferences.first().activeCustomProfileId == id) {
                 userPreferencesStore.setActiveCustomProfileId(null)
-                applyLoadedCustomProfile(null)
+                if (!deletingActive) {
+                    _activeCustomProfileId.value = null
+                    applyLoadedCustomProfile(null)
+                }
             }
             refreshHistoryAndStatsLocked()
         }
@@ -413,6 +531,9 @@ class AppContainer(appContext: Context) {
             activeCustomAdx = null
             activeCustomObdb = null
             PidCatalog.clearDynamicDefinitions()
+            if (connectionState.value.isSessionActive) {
+                telemetryStore.replaceDynamicSupportedPids(emptyList(), PidCatalog::isBuiltIn)
+            }
             _liveSnapshot.value = telemetryStore.snapshot()
             return
         }
@@ -428,8 +549,11 @@ class AppContainer(appContext: Context) {
             parsed?.pidDefinitions.orEmpty()
         }
         PidCatalog.registerDynamicDefinitions(registeredDefs)
-        if (connectionState.value.isSessionActive && registeredDefs.isNotEmpty()) {
-            telemetryStore.registerSupportedPids(registeredDefs.map { it.pid })
+        if (connectionState.value.isSessionActive) {
+            telemetryStore.replaceDynamicSupportedPids(
+                newDynamicPids = registeredDefs.map { it.pid },
+                isBuiltIn = PidCatalog::isBuiltIn
+            )
             _liveSnapshot.value = telemetryStore.snapshot()
         }
     }
@@ -652,7 +776,9 @@ class AppContainer(appContext: Context) {
 
     private suspend fun stopPollingAndReset() {
         stopPollingOnly()
-        telemetryRecorder.stopRecording()
+        recordingTransitionMutex.withLock {
+            telemetryRecorder.stopRecording()
+        }
         finalizeActiveSessionRecord()
         diagnosticJob?.cancel()
         diagnosticJob = null
@@ -665,17 +791,23 @@ class AppContainer(appContext: Context) {
     fun startTelemetryRecording() {
         if (!connectionState.value.isSessionActive || recordingState.value.isRecording) return
         appScope.launch {
-            val sessionId = ensureActiveSessionRecordId()
-            telemetryRecorder.startRecording(sessionId, appScope)
-            refreshHistoryAndStatsLocked()
+            recordingTransitionMutex.withLock {
+                if (!connectionState.value.isSessionActive || recordingState.value.isRecording) return@withLock
+                val sessionId = ensureActiveSessionRecordId()
+                telemetryRecorder.startRecording(sessionId, appScope)
+                refreshHistoryAndStatsLocked()
+            }
         }
     }
 
     fun stopTelemetryRecording() {
         if (!recordingState.value.isRecording) return
         appScope.launch {
-            telemetryRecorder.stopRecording()
-            refreshHistoryAndStatsLocked()
+            recordingTransitionMutex.withLock {
+                if (!recordingState.value.isRecording) return@withLock
+                telemetryRecorder.stopRecording()
+                refreshHistoryAndStatsLocked()
+            }
         }
     }
 
@@ -835,14 +967,18 @@ class AppContainer(appContext: Context) {
 
     fun deleteSavedSession(sessionId: String) {
         appScope.launch {
-            if (recordingState.value.sessionId == sessionId) {
-                telemetryRecorder.stopRecording()
+            recordingTransitionMutex.withLock {
+                if (recordingState.value.sessionId == sessionId) {
+                    telemetryRecorder.stopRecording()
+                }
+                sessionPersistenceMutex.withLock {
+                    if (activeSessionRecordId == sessionId) {
+                        activeSessionRecordId = null
+                    }
+                }
+                storageRepository.deleteSession(sessionId)
+                refreshHistoryAndStatsLocked()
             }
-            if (activeSessionRecordId == sessionId) {
-                activeSessionRecordId = null
-            }
-            storageRepository.deleteSession(sessionId)
-            refreshHistoryAndStatsLocked()
         }
     }
 
@@ -861,10 +997,14 @@ class AppContainer(appContext: Context) {
 
     fun clearAllSavedHistory() {
         appScope.launch {
-            telemetryRecorder.stopRecording()
-            activeSessionRecordId = null
-            storageRepository.clearAllHistory()
-            refreshHistoryAndStatsLocked()
+            recordingTransitionMutex.withLock {
+                telemetryRecorder.stopRecording()
+                sessionPersistenceMutex.withLock {
+                    activeSessionRecordId = null
+                }
+                storageRepository.clearAllHistory()
+                refreshHistoryAndStatsLocked()
+            }
         }
     }
 
@@ -872,23 +1012,34 @@ class AppContainer(appContext: Context) {
         operation: DiagnosticOperation,
         action: suspend (DiagnosticService) -> Unit
     ) {
-        if (_diagnosticSnapshot.value.busyOperation != null) return
         val session = connectionCoordinator.activeSession.value
         val initReport = connectionCoordinator.initReport.value
         if (session == null || initReport == null || !connectionState.value.isSessionActive) {
             _diagnosticSnapshot.update {
-                it.copy(errorMessage = "Connect an adapter to a powered vehicle before running diagnostics.")
+                if (it.busyOperation != null) it
+                else it.copy(errorMessage = "Connect an adapter to a powered vehicle before running diagnostics.")
             }
             return
         }
+        var claimed = false
+        _diagnosticSnapshot.update { current ->
+            if (current.busyOperation != null) {
+                current
+            } else {
+                claimed = true
+                current.copy(busyOperation = operation, errorMessage = null)
+            }
+        }
+        if (!claimed) return
+
         val service = DiagnosticService(
             session = session,
             protocolFamily = initReport.protocol.family,
             vehicleProfile = initReport.vehicleProfile,
             customAdx = activeCustomAdx
         )
-        diagnosticJob = appScope.launch {
-            _diagnosticSnapshot.update { it.copy(busyOperation = operation, errorMessage = null) }
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext[Job]
             try {
                 withContext(Dispatchers.IO) {
                     action(service)
@@ -900,9 +1051,17 @@ class AppContainer(appContext: Context) {
                     it.copy(errorMessage = e.message ?: "Diagnostic request failed.")
                 }
             } finally {
-                _diagnosticSnapshot.update { it.copy(busyOperation = null) }
+                _diagnosticSnapshot.update { current ->
+                    if (diagnosticJob === currentJob && current.busyOperation == operation) {
+                        current.copy(busyOperation = null)
+                    } else {
+                        current
+                    }
+                }
             }
         }
+        diagnosticJob = job
+        job.start()
     }
 
     private fun syncVehicleIdentity(info: VehicleInfoResult) {
@@ -1132,5 +1291,7 @@ class AppContainer(appContext: Context) {
         private const val SETTING_APP_LANGUAGE = "app_language"
         private const val SETTING_PROTOCOL_PROFILE = "protocol_profile_id"
         private const val SETTING_CUSTOM_INIT = "custom_init_commands"
+        private const val SETTING_USB_OTG_CONFIG = "usb_otg_config"
+        private const val SETTING_WIFI_ENDPOINT_CONFIG = "wifi_endpoint_config"
     }
 }

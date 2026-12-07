@@ -245,6 +245,13 @@ enum class VehicleProtocolProfile(
         RAW_KLINE_DIRECT -> "K-Line Direct DTC"
     }
 
+    fun clearDtcModeLabel(): String = when (this) {
+        UDS_EV_ZEVON_UDS, DOIP_ETHERNET_UDS -> "UDS 0x14"
+        SAE_J1939_HEAVY_DUTY -> "J1939 DM11"
+        GM_ALDL_OPEL_BLAZER -> "GM ALDL Clear"
+        else -> "Mode 04"
+    }
+
     fun defaultElmInitCommands(): List<String> = when (this) {
         OBD2_AUTO, MOTORCYCLE_EURO5_CAN -> emptyList()
         JOBD_TOYOTA_DAIHATSU_KLINE -> listOf(

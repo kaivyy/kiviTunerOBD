@@ -68,6 +68,7 @@ import com.kaivylabs.kivitunerobd.features.history.ScanHistoryScreen
 import com.kaivylabs.kivitunerobd.features.history.SessionPlaybackScreen
 import com.kaivylabs.kivitunerobd.features.history.StorageManagementScreen
 import com.kaivylabs.kivitunerobd.features.live_data.LiveDataScreen
+import com.kaivylabs.kivitunerobd.features.live_data.LiveDataViewMode
 import com.kaivylabs.kivitunerobd.features.settings.BleAdapterScreen
 import com.kaivylabs.kivitunerobd.features.settings.BluetoothClassicScreen
 import com.kaivylabs.kivitunerobd.features.settings.ConnectionDiagnosticsScreen
@@ -115,13 +116,18 @@ fun KiviTunerObdRoot(
     val activeProfile by container.activeProfile.collectAsStateWithLifecycle()
     val customInitString by container.customInitString.collectAsStateWithLifecycle()
     val customProfiles by container.customProfiles.collectAsStateWithLifecycle()
-    val activeCustomProfile = customProfiles.firstOrNull { it.id == userPreferences.activeCustomProfileId }
+    val activeCustomProfileId by container.activeCustomProfileId.collectAsStateWithLifecycle()
+    val activeCustomProfile = customProfiles.firstOrNull { it.id == activeCustomProfileId }
+    val usbOtgSettings by container.usbOtgSettings.collectAsStateWithLifecycle()
+    val wifiEndpointSettings by container.wifiEndpointSettings.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val preferredProtocol = remember(userPreferences.preferredProtocolCode) {
         ObdProtocol.fromAtdpn(userPreferences.preferredProtocolCode.toString())
     }
     var showDtcClearDialogFromSubpage by remember { mutableStateOf(false) }
+    var liveViewMode by remember { mutableStateOf(LiveDataViewMode.LIST) }
+    var liveUseBarGauge by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentRoute) {
         val pollingScope = when (currentRoute) {
@@ -150,6 +156,12 @@ fun KiviTunerObdRoot(
     fun openSubroute(route: String) {
         navController.navigate(route) {
             launchSingleTop = true
+        }
+    }
+
+    fun popSubroute(expectedRoute: String) {
+        if (navController.currentBackStackEntry?.destination?.route == expectedRoute) {
+            navController.popBackStack()
         }
     }
 
@@ -284,7 +296,12 @@ fun KiviTunerObdRoot(
                             onExportSessionCsv = { id, units, stream ->
                                 container.exportSessionCsv(id, units, stream)
                             },
-                            onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) }
+                            onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
+                            activeProfile = activeProfile,
+                            selectedView = liveViewMode,
+                            onSelectView = { liveViewMode = it },
+                            useBarGauge = liveUseBarGauge,
+                            onSelectGaugeStyle = { liveUseBarGauge = it }
                         )
                     }
                 }
@@ -354,6 +371,8 @@ fun KiviTunerObdRoot(
                             appLanguage = appLanguage,
                             activeProfile = activeProfile,
                             customProfileCount = customProfiles.size,
+                            usbOtgSettings = usbOtgSettings,
+                            wifiEndpointSettings = wifiEndpointSettings,
                             onSelectLanguage = { container.setAppLanguage(it) },
                             onOpenSubroute = ::openSubroute
                         )
@@ -363,9 +382,16 @@ fun KiviTunerObdRoot(
                 // Diagnostics full-page detail screens
                 composable(AppRoutes.DIAGNOSTICS_DTC) {
                     LaunchedEffect(Unit) {
-                        if (connectionState.isSessionActive && diagnosticSnapshot.dtcScan == null) {
+                        if (container.connectionState.value.isSessionActive &&
+                            container.diagnosticSnapshot.value.dtcScan == null
+                        ) {
                             delay(240L)
-                            container.runDtcScan()
+                            if (container.connectionState.value.isSessionActive &&
+                                container.diagnosticSnapshot.value.dtcScan == null &&
+                                container.diagnosticSnapshot.value.busyOperation == null
+                            ) {
+                                container.runDtcScan()
+                            }
                         }
                     }
                     DtcScanScreen(
@@ -375,14 +401,22 @@ fun KiviTunerObdRoot(
                         onRequestClear = { showDtcClearDialogFromSubpage = true },
                         onDismissError = { container.clearDiagnosticError() },
                         onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { popSubroute(AppRoutes.DIAGNOSTICS_DTC) },
+                        activeProfile = activeProfile
                     )
                 }
                 composable(AppRoutes.DIAGNOSTICS_FREEZE_FRAME) {
                     LaunchedEffect(Unit) {
-                        if (connectionState.isSessionActive && diagnosticSnapshot.freezeFrame == null) {
+                        if (container.connectionState.value.isSessionActive &&
+                            container.diagnosticSnapshot.value.freezeFrame == null
+                        ) {
                             delay(240L)
-                            container.runFreezeFrameRead()
+                            if (container.connectionState.value.isSessionActive &&
+                                container.diagnosticSnapshot.value.freezeFrame == null &&
+                                container.diagnosticSnapshot.value.busyOperation == null
+                            ) {
+                                container.runFreezeFrameRead()
+                            }
                         }
                     }
                     FreezeFrameScreen(
@@ -392,14 +426,21 @@ fun KiviTunerObdRoot(
                         onRefresh = { container.runFreezeFrameRead() },
                         onDismissError = { container.clearDiagnosticError() },
                         onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { popSubroute(AppRoutes.DIAGNOSTICS_FREEZE_FRAME) }
                     )
                 }
                 composable(AppRoutes.DIAGNOSTICS_READINESS) {
                     LaunchedEffect(Unit) {
-                        if (connectionState.isSessionActive && diagnosticSnapshot.readiness == null) {
+                        if (container.connectionState.value.isSessionActive &&
+                            container.diagnosticSnapshot.value.readiness == null
+                        ) {
                             delay(240L)
-                            container.runReadinessRead(false)
+                            if (container.connectionState.value.isSessionActive &&
+                                container.diagnosticSnapshot.value.readiness == null &&
+                                container.diagnosticSnapshot.value.busyOperation == null
+                            ) {
+                                container.runReadinessRead(false)
+                            }
                         }
                     }
                     ReadinessScreen(
@@ -408,14 +449,21 @@ fun KiviTunerObdRoot(
                         onSelectCycle = { thisCycle -> container.runReadinessRead(thisCycle) },
                         onDismissError = { container.clearDiagnosticError() },
                         onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { popSubroute(AppRoutes.DIAGNOSTICS_READINESS) }
                     )
                 }
                 composable(AppRoutes.DIAGNOSTICS_MODE06) {
                     LaunchedEffect(Unit) {
-                        if (connectionState.isSessionActive && diagnosticSnapshot.mode06 == null) {
+                        if (container.connectionState.value.isSessionActive &&
+                            container.diagnosticSnapshot.value.mode06 == null
+                        ) {
                             delay(240L)
-                            container.runMode06Read()
+                            if (container.connectionState.value.isSessionActive &&
+                                container.diagnosticSnapshot.value.mode06 == null &&
+                                container.diagnosticSnapshot.value.busyOperation == null
+                            ) {
+                                container.runMode06Read()
+                            }
                         }
                     }
                     Mode06Screen(
@@ -424,14 +472,21 @@ fun KiviTunerObdRoot(
                         onRefresh = { container.runMode06Read() },
                         onDismissError = { container.clearDiagnosticError() },
                         onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { popSubroute(AppRoutes.DIAGNOSTICS_MODE06) }
                     )
                 }
                 composable(AppRoutes.DIAGNOSTICS_MODE05) {
                     LaunchedEffect(Unit) {
-                        if (connectionState.isSessionActive && diagnosticSnapshot.mode05 == null) {
+                        if (container.connectionState.value.isSessionActive &&
+                            container.diagnosticSnapshot.value.mode05 == null
+                        ) {
                             delay(240L)
-                            container.runMode05Read()
+                            if (container.connectionState.value.isSessionActive &&
+                                container.diagnosticSnapshot.value.mode05 == null &&
+                                container.diagnosticSnapshot.value.busyOperation == null
+                            ) {
+                                container.runMode05Read()
+                            }
                         }
                     }
                     Mode05Screen(
@@ -440,7 +495,7 @@ fun KiviTunerObdRoot(
                         onRefresh = { container.runMode05Read() },
                         onDismissError = { container.clearDiagnosticError() },
                         onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { popSubroute(AppRoutes.DIAGNOSTICS_MODE05) }
                     )
                 }
                     composable(AppRoutes.DIAGNOSTICS_HISTORY) {
@@ -455,7 +510,7 @@ fun KiviTunerObdRoot(
                                 openSubroute(AppRoutes.historyPlayback(sessionId))
                             },
                             onDeleteSession = { id -> container.deleteSavedSession(id) },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.DIAGNOSTICS_HISTORY) }
                         )
                     }
                     composable(
@@ -469,7 +524,7 @@ fun KiviTunerObdRoot(
                             session = session,
                             unitPreferences = userPreferences.units,
                             onLoadPlaybackFrames = { id -> container.loadSessionPlaybackFrames(id) },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.HISTORY_PLAYBACK_PATTERN) }
                         )
                     }
 
@@ -477,10 +532,10 @@ fun KiviTunerObdRoot(
                     composable(AppRoutes.VEHICLE_EDITOR_NEW) {
                         VehicleEditorScreen(
                             initial = null,
-                            onBack = { navController.popBackStack() },
+                            onBack = { popSubroute(AppRoutes.VEHICLE_EDITOR_NEW) },
                             onSave = { mfr, model, year, engine, vin, profId ->
                                 container.addOrUpdateVehicle(null, mfr, model, year, engine, vin, profId)
-                                navController.popBackStack()
+                                popSubroute(AppRoutes.VEHICLE_EDITOR_NEW)
                             }
                         )
                     }
@@ -492,10 +547,10 @@ fun KiviTunerObdRoot(
                         val existing = vehicles.firstOrNull { it.id == vehicleId }
                         VehicleEditorScreen(
                             initial = existing,
-                            onBack = { navController.popBackStack() },
+                            onBack = { popSubroute(AppRoutes.VEHICLE_EDITOR_PATTERN) },
                             onSave = { mfr, model, year, engine, vin, profId ->
                                 container.addOrUpdateVehicle(existing?.id, mfr, model, year, engine, vin, profId)
-                                navController.popBackStack()
+                                popSubroute(AppRoutes.VEHICLE_EDITOR_PATTERN)
                             }
                         )
                     }
@@ -513,7 +568,8 @@ fun KiviTunerObdRoot(
                                 }
                                 container.connectAdapterAsync(target, preferredProtocol, effectiveProfile)
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_BLUETOOTH) },
+                            onDisconnect = { container.disconnectAdapter() }
                         )
                     }
                     composable(AppRoutes.SETTINGS_BLE) {
@@ -528,32 +584,37 @@ fun KiviTunerObdRoot(
                                 }
                                 container.connectAdapterAsync(target, preferredProtocol, effectiveProfile)
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_BLE) },
+                            onDisconnect = { container.disconnectAdapter() }
                         )
                     }
                     composable(AppRoutes.SETTINGS_USB) {
                         UsbOtgScreen(
                             connectionCoordinator = container.connectionCoordinator,
                             activeProfile = activeProfile,
+                            usbSettings = usbOtgSettings,
+                            onUpdateUsbSettings = { container.setUsbOtgSettings(it) },
                             onConnect = { target, profile ->
-                                container.setVehicleProtocolProfile(profile)
+                                container.setVehicleProtocolProfile(profile, syncTransportDefaults = false)
                                 container.connectAdapterAsync(target, preferredProtocol, profile)
                             },
                             onDisconnect = { container.disconnectAdapter() },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_USB) }
                         )
                     }
                     composable(AppRoutes.SETTINGS_WIFI) {
                         WifiTcpScreen(
                             connectionCoordinator = container.connectionCoordinator,
                             activeProfile = activeProfile,
+                            wifiSettings = wifiEndpointSettings,
+                            onUpdateWifiSettings = { container.setWifiEndpointSettings(it) },
                             onConnect = { target, profile ->
-                                container.setVehicleProtocolProfile(profile)
+                                container.setVehicleProtocolProfile(profile, syncTransportDefaults = false)
                                 container.connectAdapterAsync(target, preferredProtocol, profile)
                             },
                             onDiscoverDoip = { container.discoverDoipVehicles() },
                             onDisconnect = { container.disconnectAdapter() },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_WIFI) }
                         )
                     }
                     composable(AppRoutes.SETTINGS_PROTOCOL) {
@@ -562,7 +623,7 @@ fun KiviTunerObdRoot(
                             activeProfile = activeProfile,
                             customInitString = customInitString,
                             customProfiles = customProfiles,
-                            activeCustomProfileId = userPreferences.activeCustomProfileId,
+                            activeCustomProfileId = activeCustomProfileId,
                             onSelect = { proto ->
                                 scope.launch {
                                     container.userPreferencesStore.setPreferredProtocolCode(proto.code)
@@ -583,7 +644,7 @@ fun KiviTunerObdRoot(
                             onDeleteCustomProfile = { id ->
                                 container.deleteCustomProfile(id)
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_PROTOCOL) }
                         )
                     }
                     composable(AppRoutes.SETTINGS_DIAGNOSTICS) {
@@ -596,7 +657,7 @@ fun KiviTunerObdRoot(
                                 container.connectAdapterAsync(target, preferredProtocol, profile)
                             },
                             onDisconnect = { container.disconnectAdapter() },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_DIAGNOSTICS) }
                         )
                     }
                     composable(AppRoutes.SETTINGS_POLLING) {
@@ -609,7 +670,7 @@ fun KiviTunerObdRoot(
                             onToggleMultiPid = { enabled ->
                                 scope.launch { container.userPreferencesStore.setMultiPidBatchingEnabled(enabled) }
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_POLLING) }
                         )
                     }
                     composable(AppRoutes.SETTINGS_STORAGE) {
@@ -625,13 +686,13 @@ fun KiviTunerObdRoot(
                                 container.exportSessionCsv(id, units, stream)
                             },
                             onClearAllHistory = { container.clearAllSavedHistory() },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_STORAGE) }
                         )
                     }
                     composable(AppRoutes.SETTINGS_HOW_TO_USE) {
                         HowToUseScreen(
                             onOpenConnectionDiagnostics = { openSubroute(AppRoutes.SETTINGS_DIAGNOSTICS) },
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_HOW_TO_USE) }
                         )
                     }
                     composable(
@@ -641,7 +702,7 @@ fun KiviTunerObdRoot(
                         val section = entry.arguments?.getString("section") ?: "about"
                         SettingsInfoScreen(
                             section = section,
-                            onBack = { navController.popBackStack() }
+                            onBack = { popSubroute(AppRoutes.SETTINGS_INFO_PATTERN) }
                         )
                     }
                 }
@@ -666,12 +727,7 @@ fun KiviTunerObdRoot(
             textContentColor = colors.textSecondary,
             title = { Text(kiviText("Clear Trouble Codes?", "Hapus Kode Kerusakan?"), style = KiviTypography.sectionTitle) },
             text = {
-                val clearLabel = when (activeProfile) {
-                    VehicleProtocolProfile.UDS_EV_ZEVON_UDS, VehicleProtocolProfile.DOIP_ETHERNET_UDS -> "UDS 0x14"
-                    VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY -> "J1939 DM11"
-                    VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER -> "GM ALDL Clear"
-                    else -> "Mode 04 / 14"
-                }
+                val clearLabel = activeProfile.clearDtcModeLabel()
                 Text(
                     kiviText(
                         "Sending $clearLabel erases stored and pending trouble codes, clears Freeze Frame data, and resets emission readiness monitors. Permanent DTCs (Mode 0A) remain until drive cycles complete.",

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +43,7 @@ import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSecondaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSubpageScaffold
 import com.kaivylabs.kivitunerobd.design.components.KiviTextField
+import com.kaivylabs.kivitunerobd.design.components.stableNavigationBarsPadding
 import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedText
@@ -70,6 +70,7 @@ fun VehicleScreen(
     activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO
 ) {
     val colors = KiviTheme.colors
+    val language = LocalAppLanguage.current
     val activeVehicle = vehicles.firstOrNull { it.id == activeVehicleId }
 
     Column(
@@ -121,7 +122,10 @@ fun VehicleScreen(
             val info = diagnosticSnapshot.vehicleInfo
             val sessionProtocol = (connectionState as? ConnectionState.SessionReady)?.protocolName
             val vinText = info?.vin ?: activeVehicle?.vin ?: "--"
-            val protocolText = activeVehicle?.protocol ?: sessionProtocol ?: "--"
+            val protocolText = activeVehicle?.protocol
+                ?: sessionProtocol
+                ?: activeVehicle?.protocolProfileId?.let { VehicleProtocolProfile.fromId(it).localizedTitle(language) }
+                ?: activeProfile.localizedTitle(language)
             val calIdText = info?.summaryCalibrationId ?: activeVehicle?.calibrationId ?: "--"
             val cvnText = info?.summaryCvn ?: activeVehicle?.cvn ?: "--"
             val ecuNameText = info?.ecuNames?.firstOrNull()?.values?.firstOrNull() ?: "--"
@@ -208,7 +212,7 @@ fun VehicleScreen(
 
         Spacer(
             modifier = Modifier
-                .navigationBarsPadding()
+                .stableNavigationBarsPadding()
                 .height(92.dp)
         )
     }
@@ -356,15 +360,16 @@ fun VehicleEditorScreen(
 ) {
     val colors = KiviTheme.colors
     val language = LocalAppLanguage.current
-    var manufacturer by remember(initial) { mutableStateOf(initial?.manufacturer.orEmpty()) }
-    var model by remember(initial) { mutableStateOf(initial?.model.orEmpty()) }
-    var yearText by remember(initial) { mutableStateOf(initial?.modelYear?.toString().orEmpty()) }
-    var engineInfo by remember(initial) { mutableStateOf(initial?.engineInfo.orEmpty()) }
-    var vinText by remember(initial) { mutableStateOf(initial?.vin.orEmpty()) }
-    var selectedProfileId by remember(initial) {
+    var manufacturer by remember(initial?.id) { mutableStateOf(initial?.manufacturer.orEmpty()) }
+    var model by remember(initial?.id) { mutableStateOf(initial?.model.orEmpty()) }
+    var yearText by remember(initial?.id) { mutableStateOf(initial?.modelYear?.toString().orEmpty()) }
+    var engineInfo by remember(initial?.id) { mutableStateOf(initial?.engineInfo.orEmpty()) }
+    var vinText by remember(initial?.id) { mutableStateOf(initial?.vin.orEmpty()) }
+    var selectedProfileId by remember(initial?.id) {
         mutableStateOf(initial?.protocolProfileId ?: VehicleProtocolProfile.OBD2_AUTO.id)
     }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    var validationError by remember(initial?.id) { mutableStateOf<String?>(null) }
+    var isSaved by remember(initial?.id) { mutableStateOf(false) }
 
     KiviSubpageScaffold(
         title = if (initial == null) kiviText("Add Vehicle", "Tambah Kendaraan") else kiviText("Edit Vehicle", "Ubah Kendaraan"),
@@ -538,6 +543,7 @@ fun VehicleEditorScreen(
                             )
                         }
                         else -> {
+                            isSaved = true
                             onSave(
                                 trimmedMfr,
                                 trimmedModel,
@@ -549,6 +555,7 @@ fun VehicleEditorScreen(
                         }
                     }
                 },
+                enabled = !isSaved,
                 modifier = Modifier.weight(1f)
             )
         }

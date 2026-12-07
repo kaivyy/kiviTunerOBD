@@ -317,4 +317,15 @@ class MultiVehicleProtocolTest {
         val deep = "[".repeat(80) + "]".repeat(80)
         assertTrue(runCatching { MinimalJsonReader(deep).parseRoot() }.isFailure)
     }
+
+    @Test
+    fun `clearDtcModeLabel matches each vehicle protocol cleanly`() {
+        assertEquals("UDS 0x14", VehicleProtocolProfile.UDS_EV_ZEVON_UDS.clearDtcModeLabel())
+        assertEquals("UDS 0x14", VehicleProtocolProfile.DOIP_ETHERNET_UDS.clearDtcModeLabel())
+        assertEquals("J1939 DM11", VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY.clearDtcModeLabel())
+        assertEquals("GM ALDL Clear", VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER.clearDtcModeLabel())
+        assertEquals("Mode 04", VehicleProtocolProfile.OBD2_AUTO.clearDtcModeLabel())
+        assertEquals("Mode 04", VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE.clearDtcModeLabel())
+        assertEquals("Mode 04", VehicleProtocolProfile.RAW_KLINE_DIRECT.clearDtcModeLabel())
+    }
 }

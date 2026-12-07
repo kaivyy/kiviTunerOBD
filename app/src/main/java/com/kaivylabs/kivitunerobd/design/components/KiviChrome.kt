@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +86,7 @@ import com.kaivylabs.kivitunerobd.navigation.WindowWidthTier
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 @Composable
 fun KiviTopHeader(
@@ -98,8 +100,16 @@ fun KiviTopHeader(
     val colors = KiviTheme.colors
     val isExpanded = widthTier == WindowWidthTier.EXPANDED
     val headerHeight = if (isExpanded) 72.dp else 64.dp
-    val timeText = remember {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+    var timeText by remember {
+        mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()))
+    }
+    LaunchedEffect(isExpanded) {
+        if (!isExpanded) return@LaunchedEffect
+        val formatter = SimpleDateFormat("HH:mm", Locale.getDefault())
+        while (true) {
+            timeText = formatter.format(Date())
+            delay(30_000L)
+        }
     }
 
     Column(

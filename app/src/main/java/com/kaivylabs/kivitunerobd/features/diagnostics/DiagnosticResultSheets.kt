@@ -62,6 +62,8 @@ import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode05Result
 import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode06Result
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitConverter
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolTransportMode
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.IgnitionType
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.MonitorState
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessReport
@@ -77,17 +79,24 @@ fun DtcScanScreen(
     onDismissError: () -> Unit,
     onOpenAdapterSettings: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO
 ) {
     val colors = KiviTheme.colors
     val isBusy = diagnosticSnapshot.busyOperation == DiagnosticOperation.SCAN_DTCS ||
         diagnosticSnapshot.busyOperation == DiagnosticOperation.CLEAR_DTCS
+    val anyBusy = diagnosticSnapshot.busyOperation != null
     val result = diagnosticSnapshot.dtcScan
     val hasData = result != null
+    val dtcModeLabel = activeProfile.dtcModeLabel()
+    val clearModeLabel = activeProfile.clearDtcModeLabel()
+    val isStandardObdOrJobd = activeProfile.transportMode == ProtocolTransportMode.ELM327 &&
+        activeProfile != VehicleProtocolProfile.UDS_EV_ZEVON_UDS &&
+        activeProfile != VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY
 
     KiviSubpageScaffold(
         title = kiviText("Trouble Codes", "Kode Kerusakan"),
-        subtitle = kiviText("Mode 03 / 07 / 0A across all ECUs", "Mode 03 / 07 / 0A di semua ECU"),
+        subtitle = kiviText("$dtcModeLabel across responding ECUs", "$dtcModeLabel di semua ECU yang merespons"),
         onBack = onBack,
         modifier = modifier
     ) {
@@ -102,8 +111,8 @@ fun DtcScanScreen(
                 HonestStatusBanner(
                     title = kiviText("Adapter not connected", "Adaptor belum terhubung"),
                     message = kiviText(
-                        "Connect an ELM327 adapter to scan stored, pending, and permanent DTCs.",
-                        "Hubungkan adaptor ELM327 untuk memindai DTC tersimpan, tertunda, dan permanen."
+                        "Connect an adapter to scan fault codes for the active vehicle protocol.",
+                        "Hubungkan adaptor untuk memindai kode kerusakan pada protokol kendaraan aktif."
                     ),
                     actionLabel = kiviText("Adapter Settings", "Pengaturan Adaptor"),
                     onAction = onOpenAdapterSettings
@@ -114,9 +123,9 @@ fun DtcScanScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KiviSecondaryButton(
-                        text = kiviText("Clear (04)", "Hapus (04)"),
+                        text = kiviText("Clear ($clearModeLabel)", "Hapus ($clearModeLabel)"),
                         onClick = onRequestClear,
-                        enabled = !isBusy,
+                        enabled = !anyBusy,
                         modifier = Modifier.weight(1f)
                     )
                     KiviPrimaryButton(
@@ -128,7 +137,7 @@ fun DtcScanScreen(
                             else -> kiviText("Rescan", "Pindai Ulang")
                         },
                         onClick = onRescan,
-                        enabled = !isBusy,
+                        enabled = !anyBusy,
                         loading = isBusy,
                         modifier = Modifier.weight(1f)
                     )
@@ -141,19 +150,24 @@ fun DtcScanScreen(
             isBusy = isBusy,
             busyText = if (diagnosticSnapshot.busyOperation == DiagnosticOperation.CLEAR_DTCS) {
                 kiviText(
-                    "Clearing DTCs (Mode 04) and re-scanning...",
-                    "Menghapus DTC (Mode 04) dan memindai ulang..."
+                    "Clearing DTCs ($clearModeLabel) and re-scanning...",
+                    "Menghapus DTC ($clearModeLabel) dan memindai ulang..."
                 )
             } else {
                 kiviText(
-                    "Querying Mode 03, 07, and 0A across vehicle ECUs...",
-                    "Mengambil Mode 03, 07, dan 0A dari semua ECU kendaraan..."
+                    "Querying $dtcModeLabel across vehicle ECUs...",
+                    "Mengambil $dtcModeLabel dari semua ECU kendaraan..."
                 )
             },
             label = "dtcContent"
         ) {
             result?.let { scanResult ->
-                DtcResultBody(result = scanResult, badgeDanger = colors.danger, badgeWarn = colors.warning)
+                DtcResultBody(
+                    result = scanResult,
+                    isStandardObdOrJobd = isStandardObdOrJobd,
+                    badgeDanger = colors.danger,
+                    badgeWarn = colors.warning
+                )
             }
         }
     }
@@ -163,6 +177,7 @@ fun DtcScanScreen(
 @Composable
 private fun DtcResultBody(
     result: DtcScanResult,
+    isStandardObdOrJobd: Boolean,
     badgeDanger: Color,
     badgeWarn: Color
 ) {
@@ -206,9 +221,24 @@ private fun DtcResultBody(
             accentColor = colors.success
         )
     } else {
-        DtcSection(kiviText("Stored (Mode 03)", "Tersimpan (Mode 03)"), result.stored, badgeDanger)
-        DtcSection(kiviText("Pending (Mode 07)", "Tertunda (Mode 07)"), result.pending, badgeWarn)
-        DtcSection(kiviText("Permanent (Mode 0A)", "Permanen (Mode 0A)"), result.permanent, colors.accentHighlight)
+        val storedHeading = if (isStandardObdOrJobd) {
+            kiviText("Stored (Mode 03)", "Tersimpan (Mode 03)")
+        } else {
+            kiviText("Stored DTCs", "DTC Tersimpan")
+        }
+        val pendingHeading = if (isStandardObdOrJobd) {
+            kiviText("Pending (Mode 07)", "Tertunda (Mode 07)")
+        } else {
+            kiviText("Pending DTCs", "DTC Tertunda")
+        }
+        val permHeading = if (isStandardObdOrJobd) {
+            kiviText("Permanent (Mode 0A)", "Permanen (Mode 0A)")
+        } else {
+            kiviText("Permanent DTCs", "DTC Permanen")
+        }
+        DtcSection(storedHeading, result.stored, badgeDanger)
+        DtcSection(pendingHeading, result.pending, badgeWarn)
+        DtcSection(permHeading, result.permanent, colors.accentHighlight)
     }
 
     if (result.modeNotes.isNotEmpty()) {
@@ -303,6 +333,7 @@ fun FreezeFrameScreen(
 ) {
     val colors = KiviTheme.colors
     val isBusy = diagnosticSnapshot.busyOperation == DiagnosticOperation.FREEZE_FRAME
+    val anyBusy = diagnosticSnapshot.busyOperation != null
     val snapshot = diagnosticSnapshot.freezeFrame
     val hasData = snapshot != null
 
@@ -334,7 +365,7 @@ fun FreezeFrameScreen(
                 KiviPrimaryButton(
                     text = if (isBusy) kiviText("Reading...", "Membaca...") else kiviText("Read Freeze Frame", "Baca Freeze Frame"),
                     onClick = onRefresh,
-                    enabled = !isBusy,
+                    enabled = !anyBusy,
                     loading = isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -357,6 +388,7 @@ fun FreezeFrameScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FreezeFrameBody(
     snapshot: FreezeFrameSnapshot,
@@ -364,7 +396,11 @@ private fun FreezeFrameBody(
     warnColor: Color
 ) {
     val colors = KiviTheme.colors
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         StatusBadge(
             text = "DTC: ${snapshot.triggerDtc ?: kiviText("None", "Tidak ada")}",
             accentColor = if (snapshot.triggerDtc != null) warnColor else colors.textSecondary
@@ -445,8 +481,12 @@ fun ReadinessScreen(
     modifier: Modifier = Modifier
 ) {
     val isBusy = diagnosticSnapshot.busyOperation == DiagnosticOperation.READINESS
+    val anyBusy = diagnosticSnapshot.busyOperation != null
     val report = diagnosticSnapshot.readiness
     val hasData = report != null
+    var requestedThisCycle by remember(report?.isThisDriveCycle) {
+        mutableStateOf(report?.isThisDriveCycle == true)
+    }
 
     KiviSubpageScaffold(
         title = kiviText("Readiness Monitor", "Monitor Kesiapan"),
@@ -477,32 +517,44 @@ fun ReadinessScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (report?.isThisDriveCycle == true) {
+                    if (requestedThisCycle) {
                         KiviSecondaryButton(
                             text = kiviText("Since Clear", "Sejak Reset"),
-                            onClick = { onSelectCycle(false) },
-                            enabled = !isBusy,
+                            onClick = {
+                                requestedThisCycle = false
+                                onSelectCycle(false)
+                            },
+                            enabled = !anyBusy,
                             modifier = Modifier.weight(1f)
                         )
                         KiviPrimaryButton(
                             text = kiviText("Drive Cycle", "Siklus Ini"),
-                            onClick = { onSelectCycle(true) },
-                            enabled = !isBusy,
+                            onClick = {
+                                requestedThisCycle = true
+                                onSelectCycle(true)
+                            },
+                            enabled = !anyBusy,
                             loading = isBusy,
                             modifier = Modifier.weight(1f)
                         )
                     } else {
                         KiviPrimaryButton(
                             text = kiviText("Since Clear", "Sejak Reset"),
-                            onClick = { onSelectCycle(false) },
-                            enabled = !isBusy,
+                            onClick = {
+                                requestedThisCycle = false
+                                onSelectCycle(false)
+                            },
+                            enabled = !anyBusy,
                             loading = isBusy,
                             modifier = Modifier.weight(1f)
                         )
                         KiviSecondaryButton(
                             text = kiviText("Drive Cycle", "Siklus Ini"),
-                            onClick = { onSelectCycle(true) },
-                            enabled = !isBusy,
+                            onClick = {
+                                requestedThisCycle = true
+                                onSelectCycle(true)
+                            },
+                            enabled = !anyBusy,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -606,6 +658,7 @@ fun Mode06Screen(
     modifier: Modifier = Modifier
 ) {
     val isBusy = diagnosticSnapshot.busyOperation == DiagnosticOperation.MODE06
+    val anyBusy = diagnosticSnapshot.busyOperation != null
     val result = diagnosticSnapshot.mode06
     val hasData = result != null
 
@@ -637,7 +690,7 @@ fun Mode06Screen(
                 KiviPrimaryButton(
                     text = if (isBusy) kiviText("Querying...", "Memeriksa...") else kiviText("Refresh Mode 06", "Muat Ulang Mode 06"),
                     onClick = onRefresh,
-                    enabled = !isBusy,
+                    enabled = !anyBusy,
                     loading = isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -743,6 +796,7 @@ fun Mode05Screen(
 ) {
     val colors = KiviTheme.colors
     val isBusy = diagnosticSnapshot.busyOperation == DiagnosticOperation.MODE05
+    val anyBusy = diagnosticSnapshot.busyOperation != null
     val result = diagnosticSnapshot.mode05
     val hasData = result != null
 
@@ -774,7 +828,7 @@ fun Mode05Screen(
                 KiviPrimaryButton(
                     text = if (isBusy) kiviText("Checking...", "Memeriksa...") else kiviText("Refresh Mode 05", "Muat Ulang Mode 05"),
                     onClick = onRefresh,
-                    enabled = !isBusy,
+                    enabled = !anyBusy,
                     loading = isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
