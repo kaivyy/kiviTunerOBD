@@ -36,7 +36,7 @@ class TelemetrySessionRecorder(
 ) {
     private val bufferLock = Any()
     private val pendingSamples = ArrayDeque<LiveDataSampleRow>(256)
-    private val lastEnqueuedByPid = mutableMapOf<Int, Pair<Long, Long>>()
+    private val lastEnqueuedByPid = mutableMapOf<Pair<Int, String>, Pair<Long, Long>>()
     private val flushMutex = Mutex()
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
 
@@ -79,14 +79,16 @@ class TelemetrySessionRecorder(
             if (activeSessionId != targetSessionId) return@synchronized false
             var insertedCount = 0
             for (reading in readings) {
+                if (!reading.value.isFinite()) continue
                 val quantized = Math.round(reading.value * 100.0)
-                val prev = lastEnqueuedByPid[reading.pid]
+                val key = reading.pid to reading.ecuAddress
+                val prev = lastEnqueuedByPid[key]
                 if (prev != null && prev.first == quantized &&
                     (reading.timestampMs - prev.second) in 0L until DEDUP_WINDOW_MS
                 ) {
                     continue
                 }
-                lastEnqueuedByPid[reading.pid] = quantized to reading.timestampMs
+                lastEnqueuedByPid[key] = quantized to reading.timestampMs
                 if (pendingSamples.size >= MAX_PENDING_SAMPLES) {
                     pendingSamples.removeFirst()
                 }

@@ -6,6 +6,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitKind
 import java.io.StringReader
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.abs
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 
@@ -137,11 +138,15 @@ object BitSignalExtractor {
 /** Minimal zero-dependency JSON parser for OBDb signalsets/v3 across Android & JVM unit tests. */
 internal class MinimalJsonReader(private val input: String) {
     private var pos = 0
+    private var depth = 0
 
     fun parseRoot(): Any? {
         skipWhitespace()
         val value = parseValue()
         skipWhitespace()
+        if (pos != input.length) {
+            throw IllegalArgumentException("Unexpected trailing JSON content at $pos")
+        }
         return value
     }
 
@@ -161,51 +166,61 @@ internal class MinimalJsonReader(private val input: String) {
     }
 
     private fun parseObject(): Map<String, Any?> {
+        if (++depth > MAX_DEPTH) throw IllegalArgumentException("JSON nesting exceeds $MAX_DEPTH levels")
         expect('{')
-        val map = linkedMapOf<String, Any?>()
-        skipWhitespace()
-        if (peek() == '}') {
-            pos++
-            return map
-        }
-        while (true) {
+        try {
+            val map = linkedMapOf<String, Any?>()
             skipWhitespace()
-            val key = parseString()
-            skipWhitespace()
-            expect(':')
-            val value = parseValue()
-            map[key] = value
-            skipWhitespace()
-            when (peek()) {
-                ',' -> pos++
-                '}' -> {
-                    pos++
-                    return map
-                }
-                else -> throw IllegalArgumentException("Expected ',' or '}' at $pos")
+            if (peek() == '}') {
+                pos++
+                return map
             }
+            while (true) {
+                skipWhitespace()
+                val key = parseString()
+                skipWhitespace()
+                expect(':')
+                val value = parseValue()
+                map[key] = value
+                skipWhitespace()
+                when (peek()) {
+                    ',' -> pos++
+                    '}' -> {
+                        pos++
+                        return map
+                    }
+                    else -> throw IllegalArgumentException("Expected ',' or '}' at $pos")
+                }
+            }
+        } finally {
+            depth--
         }
     }
 
     private fun parseArray(): List<Any?> {
+        if (++depth > MAX_DEPTH) throw IllegalArgumentException("JSON nesting exceeds $MAX_DEPTH levels")
         expect('[')
-        val list = mutableListOf<Any?>()
-        skipWhitespace()
-        if (peek() == ']') {
-            pos++
-            return list
-        }
-        while (true) {
-            list += parseValue()
+        try {
+            val list = mutableListOf<Any?>()
             skipWhitespace()
-            when (peek()) {
-                ',' -> pos++
-                ']' -> {
-                    pos++
-                    return list
-                }
-                else -> throw IllegalArgumentException("Expected ',' or ']' at $pos")
+            if (peek() == ']') {
+                pos++
+                return list
             }
+            while (true) {
+                list += parseValue()
+                skipWhitespace()
+                when (peek()) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return list
+                    }
+                    else -> throw IllegalArgumentException("Expected ',' or ']' at $pos")
+                }
+            }
+        } finally {
+            depth--
         }
     }
 
@@ -273,6 +288,10 @@ internal class MinimalJsonReader(private val input: String) {
             throw IllegalArgumentException("Expected '$expected' at $pos")
         }
         pos++
+    }
+
+    private companion object {
+        const val MAX_DEPTH = 64
     }
 }
 
@@ -379,15 +398,42 @@ object ObdbSignalSetParser {
     @Suppress("UNCHECKED_CAST")
     private fun resolveCommandHex(rawCmd: Any?): String? {
         return when (rawCmd) {
-            is String -> rawCmd.trim().uppercase().replace(Regex("[^0-9A-F]"), "").takeIf { it.length >= 2 }
+            is String -> {
+                val cleaned = rawCmd.trim().uppercase().replace(Regex("[^0-9A-F]"), "")
+                cleaned.takeIf { it.length in 2..16 && it.length % 2 == 0 }
+            }
             is Map<*, *> -> {
                 val obj = rawCmd as Map<String, Any?>
-                val sb = StringBuilder()
-                obj.entries.sortedBy { it.key }.forEach { (_, v) ->
-                    val token = v?.toString()?.trim()?.uppercase()?.replace(Regex("[^0-9A-F]"), "").orEmpty()
-                    if (token.isNotEmpty()) sb.append(token.padStart(2, '0'))
+                val twoHexKeyRegex = Regex("^[0-9A-F]{2}$")
+                val cleanEntries = obj.entries.map { (k, v) ->
+                    val kClean = k.trim().uppercase().replace(Regex("[^0-9A-F]"), "")
+                    val vClean = v?.toString()?.trim()?.uppercase()?.replace(Regex("[^0-9A-F]"), "").orEmpty()
+                    Triple(k.trim().lowercase(), kClean, vClean)
                 }
-                sb.toString().takeIf { it.length >= 4 && it.length <= 16 }
+                val sb = StringBuilder()
+                val hexKeyEntry = cleanEntries.firstOrNull { (_, kClean, vClean) ->
+                    twoHexKeyRegex.matches(kClean) && vClean.isNotEmpty()
+                }
+                if (hexKeyEntry != null) {
+                    val vPadded = if (hexKeyEntry.third.length % 2 == 1) "0${hexKeyEntry.third}" else hexKeyEntry.third
+                    sb.append(hexKeyEntry.second).append(vPadded)
+                } else {
+                    val ordered = cleanEntries.sortedBy { (rawKey, _, _) ->
+                        when (rawKey) {
+                            "sid", "mode", "service" -> 0
+                            "pid", "did", "id", "sub", "param" -> 1
+                            else -> 2
+                        }
+                    }
+                    ordered.forEach { (_, _, vClean) ->
+                        if (vClean.isNotEmpty()) {
+                            val padded = if (vClean.length % 2 == 1) "0$vClean" else vClean
+                            sb.append(padded)
+                        }
+                    }
+                }
+                val joined = sb.toString()
+                joined.takeIf { it.length in 4..16 && it.length % 2 == 0 }
             }
             else -> null
         }
@@ -517,16 +563,93 @@ object AdxDefinitionParser {
     internal fun parseEquationScaleOffset(equation: String): Pair<Double, Double> {
         val cleaned = equation.uppercase().replace(" ", "")
         if (cleaned.isEmpty() || cleaned == "X") return 1.0 to 0.0
-        val mulRegex = Regex("""^([0-9.]+)?\*?X(?:\*([0-9.]+))?(?:/([0-9.]+))?(?:([+-][0-9.]+))?$""")
-        val match = mulRegex.matchEntire(cleaned)
-        if (match != null) {
-            val m1 = match.groupValues[1].toDoubleOrNull() ?: 1.0
-            val m2 = match.groupValues[2].toDoubleOrNull() ?: 1.0
-            val div = match.groupValues[3].toDoubleOrNull()?.takeIf { it != 0.0 } ?: 1.0
-            val add = match.groupValues[4].toDoubleOrNull() ?: 0.0
-            return (m1 * m2 / div) to add
+        if (cleaned.length > 128) return 1.0 to 0.0
+
+        val y0 = evalLinearEquation(cleaned, 0.0) ?: return 1.0 to 0.0
+        val y1 = evalLinearEquation(cleaned, 1.0) ?: return 1.0 to 0.0
+        val y2 = evalLinearEquation(cleaned, 2.0) ?: return 1.0 to 0.0
+        if (!y0.isFinite() || !y1.isFinite() || !y2.isFinite()) return 1.0 to 0.0
+
+        val d1 = y1 - y0
+        val d2 = y2 - y1
+        return if (abs(d2 - d1) <= 1e-3) d1 to y0 else 1.0 to 0.0
+    }
+
+    private fun evalLinearEquation(expr: String, xVal: Double): Double? =
+        LinearEquationEval(expr, xVal).eval()
+
+    private class LinearEquationEval(
+        private val expr: String,
+        private val xVal: Double
+    ) {
+        private var idx = 0
+
+        fun eval(): Double? {
+            val result = parseExpr(0) ?: return null
+            return if (idx == expr.length) result else null
         }
-        return 1.0 to 0.0
+
+        private fun parseExpr(depth: Int): Double? {
+            if (depth > 16) return null
+            var left = parseTerm(depth + 1) ?: return null
+            while (idx < expr.length && (expr[idx] == '+' || expr[idx] == '-')) {
+                val op = expr[idx++]
+                val right = parseTerm(depth + 1) ?: return null
+                left = if (op == '+') left + right else left - right
+            }
+            return left
+        }
+
+        private fun parseTerm(depth: Int): Double? {
+            if (depth > 16) return null
+            var left = parseFactor(depth + 1) ?: return null
+            while (idx < expr.length && (expr[idx] == '*' || expr[idx] == '/')) {
+                val op = expr[idx++]
+                val right = parseFactor(depth + 1) ?: return null
+                if (op == '*') {
+                    left *= right
+                } else {
+                    if (abs(right) < 1e-12) return null
+                    left /= right
+                }
+            }
+            return left
+        }
+
+        private fun parseFactor(depth: Int): Double? {
+            if (depth > 16 || idx >= expr.length) return null
+            return when (expr[idx]) {
+                '+' -> {
+                    idx++
+                    parseFactor(depth + 1)
+                }
+                '-' -> {
+                    idx++
+                    parseFactor(depth + 1)?.let { -it }
+                }
+                '(' -> {
+                    idx++
+                    val inside = parseExpr(depth + 1) ?: return null
+                    if (idx >= expr.length || expr[idx] != ')') return null
+                    idx++
+                    inside
+                }
+                'X' -> {
+                    idx++
+                    xVal
+                }
+                in '0'..'9', '.' -> {
+                    val start = idx
+                    var dotSeen = false
+                    while (idx < expr.length && (expr[idx] in '0'..'9' || (expr[idx] == '.' && !dotSeen))) {
+                        if (expr[idx] == '.') dotSeen = true
+                        idx++
+                    }
+                    expr.substring(start, idx).toDoubleOrNull()
+                }
+                else -> null
+            }
+        }
     }
 
     private fun parseIntFlexible(raw: String): Int? {

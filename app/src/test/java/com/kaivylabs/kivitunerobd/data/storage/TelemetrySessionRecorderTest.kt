@@ -130,4 +130,26 @@ class TelemetrySessionRecorderTest {
         val persisted = repo.inserted.filter { it.first == "sess-dedup" }.sumOf { it.second.size }
         assertTrue(persisted <= TelemetrySessionRecorder.MAX_PENDING_SAMPLES)
     }
+
+    @Test
+    fun `recorder skips non-finite values and tracks deduplication per ecu`() = runBlocking {
+        val repo = BatchTestRepo()
+        val recorder = TelemetrySessionRecorder(repository = repo, flushIntervalMs = 60_000L, flushBatchSize = 100)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        recorder.startRecording("sess-ecu", scope)
+
+        recorder.enqueue(
+            listOf(
+                DecodedPidReading(0x0C, "7E8", Double.NaN, UnitKind.RPM, 100L),
+                DecodedPidReading(0x0C, "7E8", Double.POSITIVE_INFINITY, UnitKind.RPM, 120L),
+                DecodedPidReading(0x0C, "7E8", 850.0, UnitKind.RPM, 200L),
+                DecodedPidReading(0x0C, "7E9", 850.0, UnitKind.RPM, 250L)
+            )
+        )
+        assertEquals(2, recorder.recordingState.value.samplesRecorded)
+        recorder.stopRecording()
+        scope.cancel()
+        val rows = repo.inserted.filter { it.first == "sess-ecu" }.flatMap { it.second }
+        assertEquals(listOf("7E8", "7E9"), rows.map { it.ecuAddress })
+    }
 }

@@ -14,6 +14,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.protocol.GmAldlProtocol
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.J1939Decoder
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.JobdMode21Engine
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.ObdbProfile
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolGroup
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.UdsAndZevEngine
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import kotlinx.coroutines.CancellationException
@@ -51,7 +52,10 @@ class LivePollingEngine(
     private val onLinkLost: (String) -> Unit = {},
     private val vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
     private val customAdx: AdxProfile? = null,
-    private val customObdb: ObdbProfile? = null
+    private val customObdb: ObdbProfile? = null,
+    private val customAdxProvider: () -> AdxProfile? = { customAdx },
+    private val customObdbProvider: () -> ObdbProfile? = { customObdb },
+    private val customInitCommands: List<String> = emptyList()
 ) {
     private val _snapshot = MutableStateFlow(store.snapshot())
     val snapshot: StateFlow<LiveTelemetrySnapshot> = _snapshot.asStateFlow()
@@ -132,7 +136,8 @@ class LivePollingEngine(
                         protocol.family == ProtocolFamily.LEGACY &&
                         (clockMs() - lastKeepaliveMs) >= LEGACY_KEEPALIVE_INTERVAL_MS
                     ) {
-                        when (val kaRes = session.executeRaw("0100", timeoutMs = pollTimeoutMs)) {
+                        val kaCmd = if (vehicleProfile.group == ProtocolGroup.JOBD_JAPAN) "3E" else "0100"
+                        when (val kaRes = session.executeRaw(kaCmd, timeoutMs = pollTimeoutMs)) {
                             is ObdOutcome.TransportFailure -> {
                                 onLinkLost(kaRes.reason)
                                 break
@@ -172,7 +177,8 @@ class LivePollingEngine(
                 }
 
                 val candidates = resolveCandidates()
-                val hasCustomCommands = customObdb?.commands?.isNotEmpty() == true
+                val activeCustomObdb = customObdbProvider()
+                val hasCustomCommands = activeCustomObdb?.commands?.isNotEmpty() == true
                 val usesExtendedCycle = vehicleProfile != VehicleProtocolProfile.OBD2_AUTO &&
                     vehicleProfile != VehicleProtocolProfile.MOTORCYCLE_EURO5_CAN
                 if (candidates.isEmpty() && !usesExtendedCycle && !hasCustomCommands) {
@@ -181,11 +187,39 @@ class LivePollingEngine(
                 }
 
                 if (usesExtendedCycle) {
-                    val extStatus = pollExtendedProfileStep(extendedCursor++)
-                    if (extStatus == PollStepStatus.FATAL) break
-                    if (extStatus == PollStepStatus.OK) consecutiveTransportErrors = 0
-                    if (customObdb != null && customObdb.commands.isNotEmpty()) {
-                        pollCustomObdbStep(extendedCursor)
+                    when (pollExtendedProfileStep(extendedCursor++)) {
+                        PollStepStatus.FATAL -> break
+                        PollStepStatus.TIMEOUT -> {
+                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                onLinkLost("Adapter timed out during extended protocol polling.")
+                                break
+                            }
+                        }
+                        PollStepStatus.TRANSIENT -> {
+                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                onLinkLost("Adapter bus errors persisted during extended protocol polling.")
+                                break
+                            }
+                        }
+                        PollStepStatus.OK, PollStepStatus.MISS -> consecutiveTransportErrors = 0
+                    }
+                    if (hasCustomCommands) {
+                        when (pollCustomObdbStep(extendedCursor, activeCustomObdb)) {
+                            PollStepStatus.FATAL -> break
+                            PollStepStatus.TIMEOUT -> {
+                                if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                    onLinkLost("Adapter timed out during OBDb polling.")
+                                    break
+                                }
+                            }
+                            PollStepStatus.TRANSIENT -> {
+                                if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                    onLinkLost("Adapter bus errors persisted during OBDb polling.")
+                                    break
+                                }
+                            }
+                            PollStepStatus.OK, PollStepStatus.MISS -> consecutiveTransportErrors = 0
+                        }
                     }
                     // Skip redundant Mode 01 cycles when no real Mode 01 sensor PIDs were advertised.
                     val mode01Only = candidates.filter { it in 0x01..0xFF }.toSet()
@@ -194,7 +228,7 @@ class LivePollingEngine(
                         continue
                     }
                 } else if (hasCustomCommands && (extendedCursor++ % 4 == 0)) {
-                    pollCustomObdbStep(extendedCursor)
+                    if (pollCustomObdbStep(extendedCursor, activeCustomObdb) == PollStepStatus.FATAL) break
                 }
 
                 val mode01Candidates = candidates.filterTo(linkedSetOf()) { it in 0x01..0xFF }
@@ -392,7 +426,8 @@ class LivePollingEngine(
             if (res is ObdOutcome.TransportFailure) return res.reason
         }
         val protoRes = session.executeRaw("ATSP${protocol.code}", timeoutMs = pollTimeoutMs)
-        return (protoRes as? ObdOutcome.TransportFailure)?.reason
+        if (protoRes is ObdOutcome.TransportFailure) return protoRes.reason
+        return reapplyExtendedInitCommands()
     }
 
     private suspend fun recoverProtocolBus(): String? {
@@ -400,7 +435,17 @@ class LivePollingEngine(
         if (closeRes is ObdOutcome.TransportFailure) return closeRes.reason
         delay(100L)
         val protoRes = session.executeRaw("ATSP${protocol.code}", timeoutMs = pollTimeoutMs)
-        return (protoRes as? ObdOutcome.TransportFailure)?.reason
+        if (protoRes is ObdOutcome.TransportFailure) return protoRes.reason
+        return reapplyExtendedInitCommands()
+    }
+
+    private suspend fun reapplyExtendedInitCommands(): String? {
+        val extras = (vehicleProfile.defaultElmInitCommands() + customInitCommands).distinct()
+        for (cmd in extras) {
+            val res = session.executeRaw(cmd, timeoutMs = pollTimeoutMs)
+            if (res is ObdOutcome.TransportFailure) return res.reason
+        }
+        return null
     }
 
     private fun resolveCandidates(): Set<Int> {
@@ -431,18 +476,38 @@ class LivePollingEngine(
                         onLinkLost(res.reason)
                         PollStepStatus.FATAL
                     }
+                    is ObdOutcome.Timeout -> {
+                        if (!res.resynced) {
+                            onLinkLost("Adapter unresponsive on ALDL poll.")
+                            PollStepStatus.FATAL
+                        } else {
+                            PollStepStatus.TIMEOUT
+                        }
+                    }
                     is ObdOutcome.Success -> {
-                        val hexBody = ElmResponseNormalizer.normalizeLines(res.value, "ALDL_POLL")
-                            .firstOrNull { it.startsWith("ALDL", ignoreCase = true) }
-                            ?.removePrefix("ALDL")
-                            ?.trim()
-                            ?: return PollStepStatus.MISS
-                        val frame = hexBody.split(Regex("\\s+"))
-                            .mapNotNull { it.toIntOrNull(16)?.toByte() }
-                            .toByteArray()
-                        val decoded = GmAldlProtocol.decodeOpelBlazerFrame(frame, ts, customAdx)
-                        recordDecodedBatch(decoded.readings, ts)
-                        if (decoded.readings.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
+                        val lines = ElmResponseNormalizer.normalizeLines(res.value, "ALDL_POLL")
+                        val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
+                        if (err is ObdOutcome.AdapterError) {
+                            val fatalMsg = handleTransientAdapterError(err.token)
+                            if (fatalMsg != null) {
+                                onLinkLost(fatalMsg)
+                                PollStepStatus.FATAL
+                            } else {
+                                PollStepStatus.TRANSIENT
+                            }
+                        } else {
+                            val hexBody = lines
+                                .firstOrNull { it.startsWith("ALDL", ignoreCase = true) }
+                                ?.removePrefix("ALDL")
+                                ?.trim()
+                                ?: return PollStepStatus.MISS
+                            val frame = hexBody.split(Regex("\\s+"))
+                                .mapNotNull { it.toIntOrNull(16)?.toByte() }
+                                .toByteArray()
+                            val decoded = GmAldlProtocol.decodeOpelBlazerFrame(frame, ts, customAdxProvider())
+                            recordDecodedBatch(decoded.readings, ts)
+                            if (decoded.readings.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
+                        }
                     }
                     else -> PollStepStatus.MISS
                 }
@@ -456,20 +521,49 @@ class LivePollingEngine(
                         onLinkLost(res.reason)
                         PollStepStatus.FATAL
                     }
+                    is ObdOutcome.Timeout -> {
+                        if (!res.resynced) {
+                            onLinkLost("Adapter unresponsive on J1939 request.")
+                            PollStepStatus.FATAL
+                        } else {
+                            PollStepStatus.TIMEOUT
+                        }
+                    }
                     is ObdOutcome.Success -> {
                         val lines = ElmResponseNormalizer.normalizeLines(res.value, cmd)
-                        val decoded = J1939Decoder.decodeLines(lines, ts)
-                        recordDecodedBatch(decoded.readings, ts)
-                        if (decoded.readings.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
+                        val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
+                        if (err is ObdOutcome.AdapterError) {
+                            val fatalMsg = handleTransientAdapterError(err.token)
+                            if (fatalMsg != null) {
+                                onLinkLost(fatalMsg)
+                                PollStepStatus.FATAL
+                            } else {
+                                PollStepStatus.TRANSIENT
+                            }
+                        } else if (err != null) {
+                            PollStepStatus.MISS
+                        } else {
+                            val decoded = J1939Decoder.decodeLines(lines, ts)
+                            recordDecodedBatch(decoded.readings, ts)
+                            if (decoded.readings.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
+                        }
                     }
                     else -> PollStepStatus.MISS
                 }
             }
             VehicleProtocolProfile.UDS_EV_ZEVON_UDS, VehicleProtocolProfile.DOIP_ETHERNET_UDS -> {
                 if (cursor % 8 == 0) {
-                    session.executeRaw(UdsAndZevEngine.TESTER_PRESENT_CMD, timeoutMs = pollTimeoutMs)
+                    val tpRes = session.executeRaw(UdsAndZevEngine.TESTER_PRESENT_CMD, timeoutMs = pollTimeoutMs)
+                    if (tpRes is ObdOutcome.TransportFailure) {
+                        onLinkLost(tpRes.reason)
+                        return PollStepStatus.FATAL
+                    }
                 }
-                val dids = UdsAndZevEngine.defaultEvDids
+                val dids = if (vehicleProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS) {
+                    UdsAndZevEngine.defaultDoipDids
+                } else {
+                    UdsAndZevEngine.defaultEvDids
+                }
                 val did = dids[cursor % dids.size]
                 val cmd = UdsAndZevEngine.readDidCommand(did)
                 when (val res = session.executeRaw(cmd, timeoutMs = pollTimeoutMs)) {
@@ -477,25 +571,50 @@ class LivePollingEngine(
                         onLinkLost(res.reason)
                         PollStepStatus.FATAL
                     }
+                    is ObdOutcome.Timeout -> {
+                        if (!res.resynced) {
+                            onLinkLost("Adapter unresponsive on UDS $cmd.")
+                            PollStepStatus.FATAL
+                        } else {
+                            PollStepStatus.TIMEOUT
+                        }
+                    }
                     is ObdOutcome.Success -> {
                         val lines = ElmResponseNormalizer.normalizeLines(res.value, cmd)
-                        val msgs = IsoTpReassembler.parseAndReassemble(lines, protocol.family)
-                        val decoded = UdsAndZevEngine.decodeReadDataById(did, msgs, ts).toMutableList()
-                        // Compute HV Pack Power (kW) when both Pack Voltage & Current are fresh.
-                        val snap = store.snapshot()
-                        val hvV = snap.latestReadings[PidCatalog.EXT_EV_PACK_VOLTAGE]?.value
-                        val hvA = snap.latestReadings[PidCatalog.EXT_EV_PACK_CURRENT]?.value
-                        if (hvV != null && hvA != null) {
-                            decoded += DecodedPidReading(
-                                pid = PidCatalog.EXT_EV_PACK_POWER,
-                                ecuAddress = decoded.firstOrNull()?.ecuAddress ?: "7E8",
-                                value = (hvV * hvA) / 1000.0,
-                                unitKind = UnitKind.POWER_KW,
-                                timestampMs = ts
-                            )
+                        val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
+                        if (err is ObdOutcome.AdapterError) {
+                            val fatalMsg = handleTransientAdapterError(err.token)
+                            if (fatalMsg != null) {
+                                onLinkLost(fatalMsg)
+                                PollStepStatus.FATAL
+                            } else {
+                                PollStepStatus.TRANSIENT
+                            }
+                        } else if (err != null) {
+                            PollStepStatus.MISS
+                        } else {
+                            val msgs = IsoTpReassembler.parseAndReassemble(lines, protocol.family)
+                            val decoded = UdsAndZevEngine.decodeReadDataById(did, msgs, ts).toMutableList()
+                            // Compute HV Pack Power (kW) only when Voltage (0xF491) or Current (0xF492) freshly updates.
+                            if (decoded.isNotEmpty() && (did == 0xF491 || did == 0xF492)) {
+                                val snap = store.snapshot()
+                                val hvV = decoded.firstOrNull { it.pid == PidCatalog.EXT_EV_PACK_VOLTAGE }?.value
+                                    ?: snap.latestReadings[PidCatalog.EXT_EV_PACK_VOLTAGE]?.value
+                                val hvA = decoded.firstOrNull { it.pid == PidCatalog.EXT_EV_PACK_CURRENT }?.value
+                                    ?: snap.latestReadings[PidCatalog.EXT_EV_PACK_CURRENT]?.value
+                                if (hvV != null && hvA != null) {
+                                    decoded += DecodedPidReading(
+                                        pid = PidCatalog.EXT_EV_PACK_POWER,
+                                        ecuAddress = decoded.first().ecuAddress,
+                                        value = (hvV * hvA) / 1000.0,
+                                        unitKind = UnitKind.POWER_KW,
+                                        timestampMs = ts
+                                    )
+                                }
+                            }
+                            recordDecodedBatch(decoded, ts)
+                            if (decoded.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
                         }
-                        recordDecodedBatch(decoded, ts)
-                        if (decoded.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
                     }
                     else -> PollStepStatus.MISS
                 }
@@ -513,9 +632,25 @@ class LivePollingEngine(
                         onLinkLost(res.reason)
                         PollStepStatus.FATAL
                     }
+                    is ObdOutcome.Timeout -> {
+                        if (!res.resynced) {
+                            onLinkLost("Adapter unresponsive on JOBD $cmd.")
+                            PollStepStatus.FATAL
+                        } else {
+                            PollStepStatus.TIMEOUT
+                        }
+                    }
                     is ObdOutcome.Success -> {
                         val lines = ElmResponseNormalizer.normalizeLines(res.value, cmd)
                         val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
+                        if (err is ObdOutcome.AdapterError) {
+                            val fatalMsg = handleTransientAdapterError(err.token)
+                            if (fatalMsg != null) {
+                                onLinkLost(fatalMsg)
+                                return PollStepStatus.FATAL
+                            }
+                            return PollStepStatus.TRANSIENT
+                        }
                         var decoded = if (err == null) {
                             val msgs = IsoTpReassembler.parseAndReassemble(lines, ProtocolFamily.LEGACY)
                             JobdMode21Engine.decodeMode21(localPid, msgs, ts)
@@ -537,32 +672,84 @@ class LivePollingEngine(
             VehicleProtocolProfile.RAW_KLINE_DIRECT -> {
                 val rawPids = listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11)
                 val targetPid = rawPids[cursor % rawPids.size]
-                when (pollSinglePid(targetPid, mutableMapOf())) {
-                    PollStepStatus.FATAL -> PollStepStatus.FATAL
-                    PollStepStatus.OK -> PollStepStatus.OK
-                    else -> PollStepStatus.MISS
-                }
+                pollSinglePid(targetPid, mutableMapOf())
             }
             else -> PollStepStatus.MISS
         }
     }
 
-    private suspend fun pollCustomObdbStep(cursor: Int) {
-        val cmds = customObdb?.commands ?: return
-        if (cmds.isEmpty()) return
+    private suspend fun pollCustomObdbStep(cursor: Int, obdb: ObdbProfile?): PollStepStatus {
+        val cmds = obdb?.commands ?: return PollStepStatus.MISS
+        if (cmds.isEmpty()) return PollStepStatus.MISS
         val spec = cmds[cursor % cmds.size]
         val ts = clockMs()
-        if (!spec.headerHex.isNullOrBlank()) {
-            session.executeRaw("ATSH${spec.headerHex}", timeoutMs = pollTimeoutMs)
-        }
-        val res = session.executeRaw(spec.commandHex, timeoutMs = pollTimeoutMs)
-        if (res is ObdOutcome.Success) {
-            val lines = ElmResponseNormalizer.normalizeLines(res.value, spec.commandHex)
-            if (ElmResponseNormalizer.classifyAdapterError(lines, res.value) == null) {
-                val msgs = IsoTpReassembler.parseAndReassemble(lines, protocol.family)
-                val decoded = UdsAndZevEngine.decodeCustomCommand(spec, msgs, ts)
-                recordDecodedBatch(decoded, ts)
+        val header = spec.headerHex?.takeIf { obdbHeaderRegex.matches(it) }
+        var changedHeader = false
+        try {
+            if (header != null) {
+                val hdrRes = session.executeRaw("ATSH$header", timeoutMs = pollTimeoutMs)
+                if (hdrRes is ObdOutcome.TransportFailure) {
+                    onLinkLost(hdrRes.reason)
+                    return PollStepStatus.FATAL
+                }
+                changedHeader = true
             }
+            return when (val res = session.executeRaw(spec.commandHex, timeoutMs = pollTimeoutMs)) {
+                is ObdOutcome.TransportFailure -> {
+                    onLinkLost(res.reason)
+                    PollStepStatus.FATAL
+                }
+                is ObdOutcome.Timeout -> {
+                    if (!res.resynced) {
+                        onLinkLost("Adapter unresponsive on OBDb ${spec.commandHex}.")
+                        PollStepStatus.FATAL
+                    } else {
+                        PollStepStatus.TIMEOUT
+                    }
+                }
+                is ObdOutcome.Success -> {
+                    val lines = ElmResponseNormalizer.normalizeLines(res.value, spec.commandHex)
+                    val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
+                    if (err is ObdOutcome.AdapterError) {
+                        val fatalMsg = handleTransientAdapterError(err.token)
+                        if (fatalMsg != null) {
+                            onLinkLost(fatalMsg)
+                            PollStepStatus.FATAL
+                        } else {
+                            PollStepStatus.TRANSIENT
+                        }
+                    } else if (err != null) {
+                        PollStepStatus.MISS
+                    } else {
+                        val msgs = IsoTpReassembler.parseAndReassemble(lines, protocol.family)
+                        val decoded = UdsAndZevEngine.decodeCustomCommand(spec, msgs, ts)
+                        recordDecodedBatch(decoded, ts)
+                        if (decoded.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
+                    }
+                }
+                else -> PollStepStatus.MISS
+            }
+        } finally {
+            if (changedHeader) {
+                restoreDefaultHeader()
+            }
+        }
+    }
+
+    private suspend fun restoreDefaultHeader() {
+        val defaults = vehicleProfile.defaultElmInitCommands()
+        val hasCustomHeader = defaults.any { it.startsWith("ATSH") || it.startsWith("ATCP") }
+        if (hasCustomHeader) {
+            for (cmd in defaults) {
+                if (cmd.startsWith("ATSH") || cmd.startsWith("ATCP")) {
+                    session.executeRaw(cmd, timeoutMs = pollTimeoutMs)
+                }
+            }
+        } else if (protocol.family == ProtocolFamily.CAN_29BIT) {
+            session.executeRaw("ATCP18", timeoutMs = pollTimeoutMs)
+            session.executeRaw("ATSHDB33F1", timeoutMs = pollTimeoutMs)
+        } else if (protocol.family == ProtocolFamily.CAN_11BIT) {
+            session.executeRaw("ATSH7DF", timeoutMs = pollTimeoutMs)
         }
     }
 
@@ -579,6 +766,7 @@ class LivePollingEngine(
         private const val MAX_MULTI_PID_BATCH = 3
         private const val MAX_LINK_FAILURES = 5
         private const val LEGACY_KEEPALIVE_INTERVAL_MS = 3_500L
+        private val obdbHeaderRegex = Regex("^[0-9A-F]{3}([0-9A-F]{3})?$")
         val DASHBOARD_PIDS = setOf(0x0C, 0x0D, 0x05, 0x0F, 0x42, 0x06, 0x0B, 0x10, 0x11, 0x07)
     }
 }

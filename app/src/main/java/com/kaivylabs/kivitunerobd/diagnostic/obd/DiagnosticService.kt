@@ -513,7 +513,12 @@ class DiagnosticService(
         if (vinPair == null && (vehicleProfile == VehicleProtocolProfile.UDS_EV_ZEVON_UDS || vehicleProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS)) {
             when (val res = queryMessages("22F190", requestedService = 0x22, timeoutMs = 6_000L)) {
                 is ObdOutcome.Success -> {
-                    res.value.firstOrNull { it.payload.size >= 20 && (it.payload[0].toInt() and 0xFF) == 0x62 }?.let { msg ->
+                    res.value.firstOrNull {
+                        it.payload.size >= 20 &&
+                            (it.payload[0].toInt() and 0xFF) == 0x62 &&
+                            (it.payload[1].toInt() and 0xFF) == 0xF1 &&
+                            (it.payload[2].toInt() and 0xFF) == 0x90
+                    }?.let { msg ->
                         val vinStr = msg.payload.copyOfRange(3, 20).toString(Charsets.US_ASCII).trim('\u0000', ' ')
                         if (vinStr.length == 17) vinPair = msg.ecuAddress to vinStr
                     }

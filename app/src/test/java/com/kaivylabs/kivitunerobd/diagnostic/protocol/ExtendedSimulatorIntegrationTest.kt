@@ -82,7 +82,7 @@ class ExtendedSimulatorIntegrationTest {
         assertTrue(scan.stored.any { it.code == "P0AA6-13" })
 
         val store = LiveTelemetryStore()
-        store.startSession(setOf(PidCatalog.EXT_EV_SOC, PidCatalog.EXT_EV_PACK_VOLTAGE, PidCatalog.EXT_EV_PACK_CURRENT))
+        store.startSession(setOf(PidCatalog.EXT_EV_SOC, PidCatalog.EXT_EV_PACK_VOLTAGE, PidCatalog.EXT_EV_PACK_CURRENT, PidCatalog.EXT_EV_PACK_POWER))
         val engine = LivePollingEngine(
             session = session,
             protocol = ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
@@ -92,11 +92,13 @@ class ExtendedSimulatorIntegrationTest {
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         engine.start(scope)
-        delay(250L)
+        delay(600L)
         engine.stop()
         scope.cancel()
 
-        assertTrue(PidCatalog.EXT_EV_SOC in store.snapshot().latestReadings)
+        val snap = store.snapshot()
+        assertTrue(PidCatalog.EXT_EV_SOC in snap.latestReadings)
+        assertTrue(PidCatalog.EXT_EV_PACK_POWER in snap.latestReadings)
         coord.disconnect()
     }
 
@@ -140,6 +142,37 @@ class ExtendedSimulatorIntegrationTest {
         val doipService = DiagnosticService(doipCoord.activeSession.value!!, ObdProtocol.ISO_15765_4_CAN_11BIT_500K.family, clearSettleDelayMs = 0L, vehicleProfile = VehicleProtocolProfile.DOIP_ETHERNET_UDS)
         val vInfo = (doipService.readVehicleInfo() as ObdOutcome.Success).value
         assertEquals("WBA8E9C50GK001340", vInfo.vin)
+
+        val doipStore = LiveTelemetryStore()
+        doipStore.startSession(setOf(0x0C, 0x05, PidCatalog.EXT_EV_SOC))
+        val doipEngine = LivePollingEngine(
+            session = doipCoord.activeSession.value!!,
+            protocol = ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
+            store = doipStore,
+            pollTimeoutMs = 1_000L,
+            vehicleProfile = VehicleProtocolProfile.DOIP_ETHERNET_UDS
+        )
+        val doipScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        doipEngine.start(doipScope)
+        delay(450L)
+        doipEngine.stop()
+        doipScope.cancel()
+        assertTrue(0x0C in doipStore.snapshot().latestReadings)
+        assertTrue(0x05 in doipStore.snapshot().latestReadings)
         doipCoord.disconnect()
+
+        // Verify AdapterCapabilityVerifier restores JOBD protocol & AT init headers cleanly
+        val jobdCoord = newCoordinator(SimulatorProfile.JOBD_TOYOTA_KLINE)
+        assertTrue(
+            jobdCoord.connect(
+                ConnectionTarget.Simulator(SimulatorProfile.JOBD_TOYOTA_KLINE),
+                vehicleProfile = VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE
+            ) is ObdOutcome.Success
+        )
+        val capOutcome = jobdCoord.runCapabilityCheck()
+        assertTrue(capOutcome is ObdOutcome.Success)
+        val postCheck = jobdCoord.sendDiagnosticCommand("2101")
+        assertTrue(postCheck is ObdOutcome.Success && !(postCheck as ObdOutcome.Success).value.contains("NO DATA"))
+        jobdCoord.disconnect()
     }
 }

@@ -49,6 +49,8 @@ import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
 import com.kaivylabs.kivitunerobd.diagnostic.obd.PollingScope
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolTransportMode
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.features.dashboard.DashboardScreen
 import com.kaivylabs.kivitunerobd.features.diagnostics.DiagnosticsScreen
 import com.kaivylabs.kivitunerobd.features.diagnostics.DtcScanScreen
@@ -478,7 +480,13 @@ fun KiviTunerObdRoot(
                         BluetoothClassicScreen(
                             connectionCoordinator = container.connectionCoordinator,
                             onConnect = { target ->
-                                container.connectAdapterAsync(target, preferredProtocol)
+                                val effectiveProfile = if (activeProfile.transportMode == ProtocolTransportMode.ELM327) {
+                                    activeProfile
+                                } else {
+                                    container.setVehicleProtocolProfile(VehicleProtocolProfile.OBD2_AUTO)
+                                    VehicleProtocolProfile.OBD2_AUTO
+                                }
+                                container.connectAdapterAsync(target, preferredProtocol, effectiveProfile)
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -487,7 +495,13 @@ fun KiviTunerObdRoot(
                         BleAdapterScreen(
                             connectionCoordinator = container.connectionCoordinator,
                             onConnect = { target ->
-                                container.connectAdapterAsync(target, preferredProtocol)
+                                val effectiveProfile = if (activeProfile.transportMode == ProtocolTransportMode.ELM327) {
+                                    activeProfile
+                                } else {
+                                    container.setVehicleProtocolProfile(VehicleProtocolProfile.OBD2_AUTO)
+                                    VehicleProtocolProfile.OBD2_AUTO
+                                }
+                                container.connectAdapterAsync(target, preferredProtocol, effectiveProfile)
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -627,10 +641,16 @@ fun KiviTunerObdRoot(
             textContentColor = colors.textSecondary,
             title = { Text(kiviText("Clear Trouble Codes?", "Hapus Kode Kerusakan?"), style = KiviTypography.sectionTitle) },
             text = {
+                val clearLabel = when (activeProfile) {
+                    VehicleProtocolProfile.UDS_EV_ZEVON_UDS, VehicleProtocolProfile.DOIP_ETHERNET_UDS -> "UDS 0x14"
+                    VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY -> "J1939 DM11"
+                    VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER -> "GM ALDL Clear"
+                    else -> "Mode 04 / 14"
+                }
                 Text(
                     kiviText(
-                        "Sending Mode 04 erases stored and pending DTCs, clears Freeze Frame data, and resets emission readiness monitors. Permanent DTCs (Mode 0A) remain until drive cycles complete.",
-                        "Mengirim Mode 04 akan menghapus DTC tersimpan dan tertunda, membersihkan data Freeze Frame, serta mereset monitor kesiapan emisi. DTC Permanen (Mode 0A) hanya hilang setelah siklus berkendara normal."
+                        "Sending $clearLabel erases stored and pending trouble codes, clears Freeze Frame data, and resets emission readiness monitors. Permanent DTCs (Mode 0A) remain until drive cycles complete.",
+                        "Mengirim $clearLabel akan menghapus DTC tersimpan dan tertunda, membersihkan data Freeze Frame, serta mereset monitor kesiapan emisi. DTC Permanen (Mode 0A) hanya hilang setelah siklus berkendara normal."
                     ),
                     style = KiviTypography.body
                 )

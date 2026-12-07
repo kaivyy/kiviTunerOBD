@@ -183,9 +183,15 @@ class LiveTelemetryStore(
         // Keep primary ECU reading when multiple ECUs respond to the same PID.
         val firstPerPid = linkedMapOf<Int, DecodedPidReading>()
         for (r in newReadings) {
+            if (!r.value.isFinite()) continue
             firstPerPid.putIfAbsent(r.pid, r)
         }
+        if (firstPerPid.isEmpty()) return@synchronized
         for ((pid, reading) in firstPerPid) {
+            if (PidCatalog.find(pid) != null) {
+                supported += pid
+                dropped -= pid
+            }
             consecutiveMisses[pid] = 0
             readings[pid] = reading
             val buffer = ringBuffers.getOrPut(pid) { ArrayDeque(maxSamplesPerPid.coerceAtLeast(1)) }
@@ -233,6 +239,12 @@ class LiveTelemetryStore(
         } else {
             false
         }
+    }
+
+    fun registerSupportedPids(pids: Collection<Int>) = synchronized(lock) {
+        if (pids.isEmpty()) return@synchronized
+        supported.addAll(pids)
+        dropped.removeAll(pids.toSet())
     }
 
     fun activeCandidates(): Set<Int> = synchronized(lock) {

@@ -279,9 +279,10 @@ class AppContainer(appContext: Context) {
                 storageRepository.saveAppSetting(SETTING_APP_LANGUAGE, prefs.language.code)
                 _appLanguage.value = prefs.language
             }
+            val storedProfileSetting = runCatching { storageRepository.loadAppSetting(SETTING_PROTOCOL_PROFILE) }.getOrNull()
             if (prefs != null) {
                 val prof = VehicleProtocolProfile.fromId(prefs.protocolProfileId)
-                if (storageRepository.loadAppSetting(SETTING_PROTOCOL_PROFILE) == null) {
+                if (storedProfileSetting == null) {
                     _activeProfile.value = prof
                 }
                 if (storageRepository.loadAppSetting(SETTING_CUSTOM_INIT) == null && prefs.customInitCommands.isNotBlank()) {
@@ -303,8 +304,10 @@ class AppContainer(appContext: Context) {
             if (_vehicles.value.isEmpty() && loadedVehicles.isNotEmpty()) {
                 _vehicles.value = loadedVehicles
                 _activeVehicleId.value = loadedActiveId
-                loadedVehicles.firstOrNull { it.id == loadedActiveId }?.protocolProfileId?.let { vpId ->
-                    _activeProfile.value = VehicleProtocolProfile.fromId(vpId)
+                if (storedProfileSetting == null) {
+                    loadedVehicles.firstOrNull { it.id == loadedActiveId }?.protocolProfileId?.let { vpId ->
+                        _activeProfile.value = VehicleProtocolProfile.fromId(vpId)
+                    }
                 }
             }
             refreshHistoryAndStatsLocked()
@@ -410,18 +413,24 @@ class AppContainer(appContext: Context) {
             activeCustomAdx = null
             activeCustomObdb = null
             PidCatalog.clearDynamicDefinitions()
+            _liveSnapshot.value = telemetryStore.snapshot()
             return
         }
-        if (rec.kind == "ADX") {
+        val registeredDefs = if (rec.kind == "ADX") {
             val parsed = AdxDefinitionParser.parse(rec.payload, rec.name).getOrNull()
             activeCustomAdx = parsed
             activeCustomObdb = null
-            PidCatalog.registerDynamicDefinitions(parsed?.pidDefinitions.orEmpty())
+            parsed?.pidDefinitions.orEmpty()
         } else {
             val parsed = ObdbSignalSetParser.parse(rec.payload, rec.name).getOrNull()
             activeCustomObdb = parsed
             activeCustomAdx = null
-            PidCatalog.registerDynamicDefinitions(parsed?.pidDefinitions.orEmpty())
+            parsed?.pidDefinitions.orEmpty()
+        }
+        PidCatalog.registerDynamicDefinitions(registeredDefs)
+        if (connectionState.value.isSessionActive && registeredDefs.isNotEmpty()) {
+            telemetryStore.registerSupportedPids(registeredDefs.map { it.pid })
+            _liveSnapshot.value = telemetryStore.snapshot()
         }
     }
 
@@ -615,7 +624,10 @@ class AppContainer(appContext: Context) {
             },
             vehicleProfile = activeProf,
             customAdx = activeCustomAdx,
-            customObdb = activeCustomObdb
+            customObdb = activeCustomObdb,
+            customAdxProvider = { activeCustomAdx },
+            customObdbProvider = { activeCustomObdb },
+            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value)
         ).apply {
             updatePollingConfig(currentPollingRate, currentMultiPidEnabled)
             setScope(currentPollingScope)
@@ -1079,6 +1091,9 @@ class AppContainer(appContext: Context) {
             resolvedId
         } else {
             _activeVehicleId.value
+        }
+        if (selectedId == resolvedId && resolvedProfileId != null) {
+            setVehicleProtocolProfile(VehicleProtocolProfile.fromId(resolvedProfileId))
         }
         appScope.launch {
             storageRepository.upsertVehicle(profile)

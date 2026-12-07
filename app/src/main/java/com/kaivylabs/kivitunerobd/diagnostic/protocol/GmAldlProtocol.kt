@@ -70,7 +70,7 @@ object GmAldlProtocol {
             val lenByte = remaining[i + 1].toInt() and 0xFF
             if (lenByte < 0x56) continue
             val payloadLen = lenByte - 0x55
-            val totalLen = payloadLen + 4 // ecmId + lenByte + payload + checksum
+            val totalLen = payloadLen + 3 // ecmId + lenByte + (mode + data = payloadLen) + checksum
             if (totalLen in 4..remaining.size - i) {
                 val candidate = remaining.copyOfRange(i, i + totalLen)
                 if (verifyChecksum(candidate)) {
@@ -94,7 +94,7 @@ object GmAldlProtocol {
         val ecu = "GM-ALDL-${hex2(frame.getOrNull(0)?.toInt() ?: DEFAULT_ECM_ID)}"
         val readings = mutableListOf<DecodedPidReading>()
 
-        if (customAdx != null) {
+        if (customAdx != null && customAdx.signals.isNotEmpty()) {
             for (sig in customAdx.signals) {
                 val idx = customAdx.payloadOffset + sig.byteOffset
                 if (idx < 0 || idx + sig.byteSize > frame.size) continue
@@ -108,6 +108,7 @@ object GmAldlProtocol {
                 val scaled = raw * sig.scale + sig.offset
                 readings += DecodedPidReading(sig.pidId, ecu, scaled, sig.unitKind, timestampMs)
             }
+            return GmAldlDecodeResult(readings = readings, dtcs = emptyList(), milOn = false)
         }
 
         // Standard GM Delco / Opel Blazer 2.2L ALDL payload indices starting after 3-byte frame header (`offset = 3`).

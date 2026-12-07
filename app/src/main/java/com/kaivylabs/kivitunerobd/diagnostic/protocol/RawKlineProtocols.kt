@@ -27,7 +27,8 @@ object RawKlineProtocols {
         }
 
         fun buildFrame(targetAddr: Int, sourceAddr: Int, servicePayload: ByteArray): ByteArray {
-            val format = (0x80 or (servicePayload.size and 0x3F)).toByte()
+            val addrBits = if ((targetAddr and 0xFF) == 0x33) 0xC0 else 0x80
+            val format = (addrBits or (servicePayload.size and 0x3F)).toByte()
             val headerAndData = byteArrayOf(format, targetAddr.toByte(), sourceAddr.toByte()) + servicePayload
             return headerAndData + byteArrayOf(checksum(headerAndData).toByte())
         }

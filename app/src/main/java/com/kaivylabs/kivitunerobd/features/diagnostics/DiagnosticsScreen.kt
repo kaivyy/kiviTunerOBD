@@ -202,8 +202,8 @@ fun DiagnosticsScreen(
         "clear_dtc" -> diagnosticSnapshot.lastClear?.let {
             localizedText(
                 language,
-                "Last Mode 04 acknowledged by ${it.respondingEcus.size.coerceAtLeast(1)} ECU(s)",
-                "Mode 04 terakhir dikonfirmasi oleh ${it.respondingEcus.size.coerceAtLeast(1)} ECU"
+                "$clearModeLabel acknowledged by ${it.respondingEcus.size.coerceAtLeast(1)} ECU(s)",
+                "$clearModeLabel dikonfirmasi oleh ${it.respondingEcus.size.coerceAtLeast(1)} ECU"
             )
         }
         "freeze_frame" -> diagnosticSnapshot.freezeFrame?.let {

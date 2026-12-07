@@ -97,7 +97,9 @@ class DoipTcpTransport(
                 if (parsed == null || !parsed.first) {
                     throw IOException("DoIP Routing Activation rejected by $validHost:$validPort")
                 }
-                negotiatedEcuAddress = parsed.second
+                if (initialEcuAddress <= 0 || initialEcuAddress == 0x1000) {
+                    negotiatedEcuAddress = parsed.second
+                }
                 sock.soTimeout = 0
                 sock
             } catch (e: CancellationException) {
@@ -160,11 +162,13 @@ class DoipTcpTransport(
             return
         }
         val clean = upper
-        if (clean.length < 2 || clean.length % 2 != 0) {
+        if (clean.length < 2 || clean.length % 2 != 0 || !clean.all { it in '0'..'9' || it in 'A'..'F' }) {
             emitAscii("?\r>")
             return
         }
-        val udsBytes = clean.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray()
+        val udsBytes = ByteArray(clean.length / 2) { idx ->
+            clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
         if (udsBytes.isEmpty()) {
             emitAscii("?\r>")
             return
@@ -198,12 +202,21 @@ class DoipTcpTransport(
                     when (frame.payloadType) {
                         DoipProtocol.TYPE_ALIVE_CHECK_REQ -> {
                             runCatching {
-                                activeSocket.getOutputStream().write(DoipProtocol.buildAliveCheckResponse(testerAddress))
-                                activeSocket.getOutputStream().flush()
+                                writeMutex.withLock {
+                                    withContext(Dispatchers.IO) {
+                                        val out = activeSocket.getOutputStream()
+                                        out.write(DoipProtocol.buildAliveCheckResponse(testerAddress))
+                                        out.flush()
+                                    }
+                                }
                             }
                         }
                         DoipProtocol.TYPE_DIAG_MESSAGE -> {
                             val diag = DoipProtocol.parseDiagnosticMessage(frame) ?: continue
+                            val isPendingNrc = diag.udsBytes.size >= 3 &&
+                                (diag.udsBytes[0].toInt() and 0xFF) == 0x7F &&
+                                (diag.udsBytes[2].toInt() and 0xFF) == 0x78
+                            if (isPendingNrc) continue
                             emitAscii(formatUdsAsCan11IsoTp("7E8", diag.udsBytes) + "\r>")
                         }
                         DoipProtocol.TYPE_DIAG_MESSAGE_NEG_ACK -> {

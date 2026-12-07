@@ -5,6 +5,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.obd.EcuMessage
 import com.kaivylabs.kivitunerobd.diagnostic.obd.IsoTpReassembler
 import com.kaivylabs.kivitunerobd.diagnostic.obd.SupportedPidDecoder
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.J1939Decoder
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.JobdMode21Engine
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.UdsAndZevEngine
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import kotlinx.coroutines.delay
@@ -259,7 +260,7 @@ class Elm327Initializer(
         val err21 = ElmResponseNormalizer.classifyAdapterError(lines21, raw21)
         if (err21 != null && config.vehicleProfile == VehicleProtocolProfile.JOBD_NISSAN_KLINE) {
             val atbdRaw = runOptionalAt("ATBD", steps)
-            if (atbdRaw != null && atbdRaw.contains("61")) {
+            if (atbdRaw != null && JobdMode21Engine.decodeNissanSingleByteHeader(atbdRaw, 0x01, 0L).isNotEmpty()) {
                 return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, setOf("NISSAN-KL"), ObdProtocol.ISO_14230_4_KWP_FAST)
             }
             return stdAttempt
@@ -267,7 +268,12 @@ class Elm327Initializer(
         if (err21 != null || lines21.isEmpty()) return stdAttempt
         val msgs = IsoTpReassembler.parseAndReassemble(lines21, ProtocolFamily.LEGACY)
         val ecus = msgs.map { it.ecuAddress }.ifEmpty { listOf("JOBD-ECU") }.toSet()
-        return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, ecus, ObdProtocol.ISO_14230_4_KWP_5BAUD)
+        val fallbackKwp = if (config.vehicleProfile.defaultAtProtocolCode == '5') {
+            ObdProtocol.ISO_14230_4_KWP_FAST
+        } else {
+            ObdProtocol.ISO_14230_4_KWP_5BAUD
+        }
+        return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, ecus, fallbackKwp)
     }
 
     private suspend fun initializeUdsOrStandard(
@@ -287,8 +293,10 @@ class Elm327Initializer(
                     val lines = ElmResponseNormalizer.normalizeLines(res.value, probeCmd)
                     if (ElmResponseNormalizer.classifyAdapterError(lines, res.value) == null && lines.isNotEmpty()) {
                         val msgs = IsoTpReassembler.parseAndReassemble(lines, ProtocolFamily.CAN_11BIT)
-                        val ecus = msgs.map { it.ecuAddress }.ifEmpty { listOf("7E8") }.toSet()
-                        return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, ecus, ObdProtocol.ISO_15765_4_CAN_11BIT_500K)
+                        if (msgs.isNotEmpty()) {
+                            val ecus = msgs.map { it.ecuAddress }.ifEmpty { listOf("7E8") }.toSet()
+                            return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, ecus, ObdProtocol.ISO_15765_4_CAN_11BIT_500K)
+                        }
                     }
                 }
                 else -> Unit
@@ -346,11 +354,16 @@ class Elm327Initializer(
         }
         val atdpRaw = runOptionalAt("ATDP", steps) ?: fallbackLabel
         onStateChange(ConnectionState.VehicleBusDetected(atdpRaw))
+        val bridgeProtocol = if (config.vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
+            ObdProtocol.ISO_14230_4_KWP_FAST
+        } else {
+            ObdProtocol.AUTO
+        }
         return finishReady(
             firmwareId = firmwareId,
             deviceDesc = deviceDesc,
             batteryVoltage = batteryVoltage,
-            protocol = ObdProtocol.AUTO,
+            protocol = bridgeProtocol,
             protocolDescription = atdpRaw,
             supportedPids = defaultPids,
             ecus = setOf("DIRECT-ECU"),
@@ -372,7 +385,8 @@ class Elm327Initializer(
     ): ObdOutcome<AdapterInitReport> {
         val atdpnRaw = runOptionalAt("ATDPN", steps).orEmpty()
         val atdpRaw = runOptionalAt("ATDP", steps)
-        val proto = if (atdpnRaw.isNotBlank()) ObdProtocol.fromAtdpn(atdpnRaw) else fallbackProtocol
+        val parsedAtdpn = if (atdpnRaw.isNotBlank()) ObdProtocol.fromAtdpn(atdpnRaw) else ObdProtocol.AUTO
+        val proto = if (parsedAtdpn != ObdProtocol.AUTO) parsedAtdpn else fallbackProtocol
         val desc = atdpRaw?.removePrefix("AUTO, ")?.trim() ?: config.vehicleProfile.localizedTitle(com.kaivylabs.kivitunerobd.core.model.AppLanguage.ENGLISH)
         onStateChange(ConnectionState.VehicleBusDetected(desc))
         return finishReady(
@@ -472,7 +486,9 @@ class Elm327Initializer(
 /** Probes non-destructive AT commands plus bogus `ATQQ` to flag fake-OK ELM327 clones. */
 class AdapterCapabilityVerifier(
     private val session: Elm327Session,
-    private val timeoutMs: Long = 2_000L
+    private val timeoutMs: Long = 2_000L,
+    private val restoreProtocolCode: Char? = null,
+    private val restoreExtraCommands: List<String> = emptyList()
 ) {
     private val probeCommands = listOf(
         "ATI", "AT@1", "ATRV", "ATDP", "ATDPN", "ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATSP0"
@@ -513,6 +529,12 @@ class AdapterCapabilityVerifier(
         // Restore active session framing defaults so capability probing never leaves adapter state dirty.
         for (restoreCmd in listOf("ATE0", "ATL0", "ATS1", "ATH1", "ATCAF1", "ATAL")) {
             session.executeRaw(restoreCmd, timeoutMs)
+        }
+        restoreProtocolCode?.let { code ->
+            session.executeRaw("ATSP$code", timeoutMs)
+        }
+        for (extraCmd in restoreExtraCommands) {
+            session.executeRaw(extraCmd, timeoutMs)
         }
 
         return ObdOutcome.Success(

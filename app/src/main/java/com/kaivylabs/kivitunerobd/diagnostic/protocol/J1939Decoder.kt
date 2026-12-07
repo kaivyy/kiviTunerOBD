@@ -77,7 +77,7 @@ object J1939Decoder {
         val b0 = pgn and 0xFF
         val b1 = (pgn ushr 8) and 0xFF
         val b2 = (pgn ushr 16) and 0xFF
-        return "00" + hex2(b0) + hex2(b1) + hex2(b2)
+        return hex2(b0) + hex2(b1) + hex2(b2)
     }
 
     fun parseLines(lines: List<String>): List<J1939Frame> {

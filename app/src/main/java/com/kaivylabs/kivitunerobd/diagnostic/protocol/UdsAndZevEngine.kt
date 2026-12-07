@@ -23,7 +23,7 @@ object UdsAndZevEngine {
 
     const val TESTER_PRESENT_CMD = "3E80"
     const val EXTENDED_SESSION_CMD = "1003"
-    const val READ_DTC_BY_MASK_CMD = "190209"
+    const val READ_DTC_BY_MASK_CMD = "19020D"
     const val CLEAR_DTC_CMD = "14FFFFFF"
 
     val defaultEvDids: List<Int> = listOf(
@@ -36,6 +36,17 @@ object UdsAndZevEngine {
         0xF495, // Cell Min Voltage (V)
         0xF40D, // Vehicle Speed
         0xF442  // 12V Aux Battery Voltage
+    )
+
+    val defaultDoipDids: List<Int> = listOf(
+        0xF40C, // Engine RPM
+        0xF405, // Coolant Temp
+        0xF40D, // Vehicle Speed
+        0xF442, // Aux Voltage
+        0xF45B, // HV Battery SoC
+        0xF490, // HV Battery SoH
+        0xF491, // HV Pack Voltage
+        0xF492  // HV Pack Current
     )
 
     fun readDidCommand(did: Int): String =
@@ -102,15 +113,19 @@ object UdsAndZevEngine {
         messages: List<EcuMessage>,
         timestampMs: Long
     ): List<DecodedPidReading> {
+        if (cmd.commandHex.length < 2 || cmd.commandHex.length % 2 != 0) return emptyList()
         val reqService = cmd.commandHex.take(2).toIntOrNull(16) ?: return emptyList()
         val expectedSid = (reqService + 0x40) and 0xFF
         val prefixBytes = cmd.commandHex.chunked(2).mapNotNull { it.toIntOrNull(16) }
         val dataStartOffset = prefixBytes.size
 
         val out = mutableListOf<DecodedPidReading>()
-        for (msg in messages) {
+        msgLoop@ for (msg in messages) {
             val p = msg.payload
             if (p.size <= dataStartOffset || (p[0].toInt() and 0xFF) != expectedSid) continue
+            for (i in 1 until prefixBytes.size) {
+                if ((p[i].toInt() and 0xFF) != prefixBytes[i]) continue@msgLoop
+            }
             val data = p.copyOfRange(dataStartOffset, p.size)
             for (sig in cmd.signals) {
                 val value = BitSignalExtractor.extractValue(

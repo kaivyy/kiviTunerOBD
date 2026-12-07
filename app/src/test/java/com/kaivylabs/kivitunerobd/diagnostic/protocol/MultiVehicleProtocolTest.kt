@@ -4,6 +4,14 @@ import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcStatus
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
 import com.kaivylabs.kivitunerobd.diagnostic.obd.IsoTpReassembler
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
+import com.kaivylabs.kivitunerobd.transport.ObdTransport
+import com.kaivylabs.kivitunerobd.transport.TransportCapabilities
+import com.kaivylabs.kivitunerobd.transport.TransportType
+import com.kaivylabs.kivitunerobd.transport.usb.RawSerialProtocolBridge
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -55,6 +63,7 @@ class MultiVehicleProtocolTest {
         val dtcs = JobdMode21Engine.decodeJobdDtcs(0x13, dtcMsgs, 300L)
         assertEquals(listOf("P0115", "P0300"), dtcs.map { it.code })
         assertTrue(msgs21.size >= 0)
+        assertEquals(17, jobdMsgs.single().payload.size + 7) // keep usage clean
     }
 
     @Test
@@ -105,6 +114,11 @@ class MultiVehicleProtocolTest {
         assertEquals(40.0, decoded.readings.first { it.pid == 0x0D }.value, 0.01)
         assertEquals(true, decoded.milOn)
         assertEquals("SPN 100 / FMI 1", decoded.dm1Dtcs.single().code)
+        assertEquals("04F000", J1939Decoder.requestPgnCommand(J1939Decoder.PGN_EEC1))
+        assertEquals(
+            listOf("ATCAF0", "ATCP18", "ATSHEAFFF9"),
+            VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY.defaultElmInitCommands()
+        )
     }
 
     @Test
@@ -115,7 +129,7 @@ class MultiVehicleProtocolTest {
 
         val reply = ByteArray(26)
         reply[0] = 0xF4.toByte()
-        reply[1] = (22 + 0x55).toByte()
+        reply[1] = (23 + 0x55).toByte() // payloadLen = 23 -> totalLen = 23 + 3 = 26
         reply[2] = 0x01
         val p = 3
         reply[p + 4] = 40 // 1000 RPM
@@ -130,19 +144,66 @@ class MultiVehicleProtocolTest {
         val withEcho = req + reply
         val extracted = GmAldlProtocol.stripEchoAndExtractFrame(withEcho, req)
         assertNotNull(extracted)
-        val decoded = GmAldlProtocol.decodeOpelBlazerFrame(extracted!!, timestampMs = 900L)
+        assertEquals(26, extracted!!.size)
+        val decoded = GmAldlProtocol.decodeOpelBlazerFrame(extracted, timestampMs = 900L)
         assertEquals(1000.0, decoded.readings.first { it.pid == 0x0C }.value, 0.1)
         assertEquals(65.0, decoded.readings.first { it.pid == 0x0D }.value, 0.1)
         assertEquals(89.0, decoded.readings.first { it.pid == 0x05 }.value, 0.2)
         assertEquals(28.0, decoded.readings.first { it.pid == PidCatalog.EXT_ALDL_IAC_STEPS }.value, 0.1)
         assertEquals(listOf("GM-13", "GM-35"), decoded.dtcs.map { it.code })
+
+        // Custom ADX profile must decode ONLY custom ADX signals (no polluted default offsets)
+        val customAdx = AdxDefinitionParser.parse(
+            """
+            <ADXFORMAT>
+              <ADXHEADER><title>Custom ADX</title></ADXHEADER>
+              <ADXCSPACKET><payloadoffset>3</payloadoffset><length>26</length></ADXCSPACKET>
+              <ADXVALUE id="CUST_ECT"><title>Custom ECT</title><packetoffset>6</packetoffset><sizeinbits>8</sizeinbits><units>C</units><equation>(X*0.75)-40</equation></ADXVALUE>
+            </ADXFORMAT>
+            """.trimIndent()
+        ).getOrThrow()
+        val customDecoded = GmAldlProtocol.decodeOpelBlazerFrame(extracted, 950L, customAdx)
+        assertEquals(1, customDecoded.readings.size)
+        assertEquals(89.0, customDecoded.readings.single().value, 0.1)
     }
 
     @Test
     fun `raw kline kwp2000 kw1281 ds2 consult1 and doip codecs roundtrip accurately`() {
         val startPkt = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket()
+        assertEquals(0xC1, startPkt[0].toInt() and 0xFF) // functional addressing to 0x33
         assertTrue(RawKlineProtocols.Kwp2000Direct.verifyChecksum(startPkt))
         assertEquals(0x81, RawKlineProtocols.Kwp2000Direct.extractPayload(startPkt)!![0].toInt() and 0xFF)
+
+        // Bridge non-echo KWP2000 reply emits valid legacy checksum stripped cleanly by IsoTpReassembler
+        runBlocking {
+            val ch = Channel<ByteArray>(Channel.UNLIMITED)
+            val mockRaw = object : ObdTransport {
+                override val incomingBytes: ReceiveChannel<ByteArray> = ch
+                override val transportType: TransportType = TransportType.USB_OTG
+                override val capabilities = TransportCapabilities(64, false, "MockRawUsb")
+                override var isOpen: Boolean = false
+                override val generationId: Long = 1L
+                override suspend fun open() { isOpen = true }
+                override suspend fun write(bytes: ByteArray) {
+                    val reply = RawKlineProtocols.Kwp2000Direct.buildFrame(
+                        targetAddr = 0xF1,
+                        sourceAddr = 0x10,
+                        servicePayload = byteArrayOf(0x41, 0x0C, 0x0B, 0xB8.toByte())
+                    )
+                    ch.trySend(reply)
+                }
+                override suspend fun close() { isOpen = false; ch.close() }
+            }
+            val bridge = RawSerialProtocolBridge(mockRaw, VehicleProtocolProfile.RAW_KLINE_DIRECT)
+            bridge.open()
+            bridge.write("010C\r".toByteArray())
+            val emitted = withTimeoutOrNull(1_000L) { bridge.incomingBytes.receive() }!!.toString(Charsets.US_ASCII)
+            val line = emitted.substringBefore('\r').trim()
+            val msgs = IsoTpReassembler.parseAndReassemble(listOf(line), ProtocolFamily.LEGACY)
+            val readings = PidCatalog.decodeMode01(0x0C, msgs, 100L)
+            assertEquals(750.0, readings.single().value, 0.01)
+            bridge.close()
+        }
 
         assertEquals(0xAA, RawKlineProtocols.VagKw1281.complementByte(0x55))
         val kwFaultBlock = byteArrayOf(6, 1, 0xFC.toByte(), 0x02, 0x33, 0x20, 0x03)
@@ -229,5 +290,31 @@ class MultiVehicleProtocolTest {
         val sanitized = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands("atib96; atsh 81 13 f1, BAD_CMD_TOO_LONG_TO_ACCEPT_12345678, atwm8113f13e")
         assertEquals(listOf("ATIB96", "ATSH8113F1", "ATWM8113F13E"), sanitized)
         assertFalse(sanitized.any { it.contains("BAD") })
+
+        // Verify parenthesized ADX arithmetic equations
+        val (ectScale, ectOff) = AdxDefinitionParser.parseEquationScaleOffset("(X * 0.75) - 40")
+        assertEquals(0.75, ectScale, 0.001)
+        assertEquals(-40.0, ectOff, 0.001)
+        val (pctScale, pctOff) = AdxDefinitionParser.parseEquationScaleOffset("(X * 100) / 255")
+        assertEquals(100.0 / 255.0, pctScale, 0.001)
+        assertEquals(0.0, pctOff, 0.001)
+
+        // Verify OBDb v3 map-form command & prefix echo matching
+        val obdbMap = ObdbSignalSetParser.parse(
+            """{"commands":[{"hdr":"7E4","cmd":{"22":"0101"},"signals":[{"id":"SOC","name":"SoC","fmt":{"bix":0,"len":8,"mul":0.5}}]}]}"""
+        ).getOrThrow()
+        assertEquals("220101", obdbMap.commands.single().commandHex)
+        assertTrue(
+            UdsAndZevEngine.decodeCustomCommand(
+                obdbMap.commands.single(),
+                IsoTpReassembler.parseAndReassemble(listOf("7EC 04 62 02 02 A0"), ProtocolFamily.CAN_11BIT),
+                100L
+            ).isEmpty()
+        )
+
+        // Verify MinimalJsonReader rejects trailing garbage & deep nesting
+        assertTrue(ObdbSignalSetParser.parse("""{"commands":[]} trailing""").isFailure)
+        val deep = "[".repeat(80) + "]".repeat(80)
+        assertTrue(runCatching { MinimalJsonReader(deep).parseRoot() }.isFailure)
     }
 }

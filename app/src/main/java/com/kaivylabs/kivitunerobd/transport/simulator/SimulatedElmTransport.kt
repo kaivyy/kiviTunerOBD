@@ -434,7 +434,7 @@ class SimulatedElmTransport(
             "22F40D" -> "7E8 04 62 F4 0D ${hex2(speedKmh.roundToInt().coerceIn(0, 255))}"
             "22F442" -> "7E8 05 62 F4 42 36 B0" // 14.000V aux
             "22F190" -> formatCan11IsoTpLines("7E8", listOf(0x62, 0xF1, 0x90) + "5YJ3E1EA1PF000123".map { it.code })
-            "190209" -> if (storedDtcCleared) {
+            "19020D", "190209" -> if (storedDtcCleared) {
                 "7E8 03 59 02 FF"
             } else {
                 formatCan11IsoTpLines(
@@ -465,7 +465,7 @@ class SimulatedElmTransport(
         )
         val frame = ByteArray(26)
         frame[0] = 0xF4.toByte()
-        frame[1] = (22 + 0x55).toByte() // payload length 22
+        frame[1] = (23 + 0x55).toByte() // payload length 23 (mode + 22 data bytes)
         frame[2] = 0x01
         val p = 3
         frame[p + 4] = (d.rpm / 25.0).roundToInt().coerceIn(0, 255).toByte()
@@ -497,42 +497,42 @@ class SimulatedElmTransport(
             stftPercent = 0.0, ltftPercent = 0.0, timingDeg = 10.0, voltage = 24.4
         )
         return when (cmd) {
-            "0004F000" -> {
+            "04F000" -> {
                 val rpmRaw = (d.rpm / 0.125).roundToInt().coerceIn(0, 65_535)
                 val trqB = (d.loadPercent.roundToInt() + 125).coerceIn(0, 250)
                 "18F00400 FF FF ${hex2(trqB)} ${hex2(rpmRaw and 0xFF)} ${hex2(rpmRaw ushr 8)} FF FF FF"
             }
-            "00EEFE00", "00FEEE00" -> {
+            "EEFE00" -> {
                 val ectB = (d.ectC + 40.0).roundToInt().coerceIn(0, 250)
                 val oilRaw = ((d.oilTempC + 273.0) / 0.03125).roundToInt().coerceIn(0, 65_535)
                 "18FEEE00 ${hex2(ectB)} FF ${hex2(oilRaw and 0xFF)} ${hex2(oilRaw ushr 8)} FF FF FF FF"
             }
-            "00F1FE00" -> {
+            "F1FE00" -> {
                 val spdRaw = (d.speedKmh * 256.0).roundToInt().coerceIn(0, 65_535)
                 "18FEF100 FF ${hex2(spdRaw and 0xFF)} ${hex2(spdRaw ushr 8)} FF FF FF FF FF"
             }
-            "00EFFE00" -> "18FEEF00 7D FF FF 6E FF FF FF FF" // Fuel P 500 kPa, Oil P 440 kPa
-            "00F6FE00" -> {
+            "EFFE00" -> "18FEEF00 7D FF FF 6E FF FF FF FF" // Fuel P 500 kPa, Oil P 440 kPa
+            "F6FE00" -> {
                 val boostB = (d.mapKpa / 2.0).roundToInt().coerceIn(0, 250)
                 val iatB = (d.iatC + 40.0).roundToInt().coerceIn(0, 250)
                 "18FEF600 FF ${hex2(boostB)} ${hex2(iatB)} FF FF FF FF FF"
             }
-            "00F7FE00" -> {
+            "F7FE00" -> {
                 val vRaw = ((24.4) / 0.05).roundToInt()
                 "18FEF700 FF FF FF FF ${hex2(vRaw and 0xFF)} ${hex2(vRaw ushr 8)} FF FF"
             }
-            "00CAFE00" -> if (storedDtcCleared) {
+            "CAFE00" -> if (storedDtcCleared) {
                 "18FECA00 00 FF 00 00 00 00 FF FF"
             } else {
                 // MIL ON (0x40), SPN 100 (0x64 0x00) FMI 1 (0x01) OC 2
                 "18FECA00 40 FF 64 00 01 02 FF FF"
             }
-            "00CBFE00" -> if (storedDtcCleared) {
+            "CBFE00" -> if (storedDtcCleared) {
                 "18FECB00 00 FF 00 00 00 00 FF FF"
             } else {
                 "18FECB00 00 FF 6E 00 00 01 FF FF"
             }
-            "00CCFE00" -> {
+            "CCFE00" -> {
                 storedDtcCleared = true
                 "18E8FF00 00 FF FF FF FF CC FE 00"
             }

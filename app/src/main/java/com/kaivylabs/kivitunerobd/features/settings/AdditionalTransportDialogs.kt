@@ -120,7 +120,11 @@ fun UsbOtgScreen(
                 )
                 return@launch
             }
-            val chosenProfile = if (rawMode) rawProfileChoice else activeProfile
+            val chosenProfile = when {
+                rawMode -> rawProfileChoice
+                activeProfile.transportMode == ProtocolTransportMode.ELM327 -> activeProfile
+                else -> VehicleProtocolProfile.OBD2_AUTO
+            }
             val effectiveBaud = selectedBaud ?: if (rawMode) chosenProfile.defaultBaud else null
             statusMessage = localizedText(
                 language,
@@ -398,7 +402,11 @@ fun WifiTcpScreen(
             } else {
                 ConnectionTarget.WifiTcp(host = host, port = port)
             }
-            val targetProf = if (useDoipMode) VehicleProtocolProfile.DOIP_ETHERNET_UDS else activeProfile
+            val targetProf = when {
+                useDoipMode -> VehicleProtocolProfile.DOIP_ETHERNET_UDS
+                activeProfile.transportMode == ProtocolTransportMode.ELM327 -> activeProfile
+                else -> VehicleProtocolProfile.OBD2_AUTO
+            }
             val outcome = onConnect(target, targetProf).await()
             isBusy = false
             statusMessage = when (outcome) {

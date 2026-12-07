@@ -118,8 +118,14 @@ class ConnectionCoordinator(
     suspend fun runCapabilityCheck(): ObdOutcome<AdapterCapabilityReport> {
         val session = _activeSession.value
             ?: return ObdOutcome.TransportFailure("No active adapter session.")
+        val protoCode = _initReport.value?.protocol?.code ?: lastVehicleProfile.defaultAtProtocolCode
+        val extraRestores = (lastVehicleProfile.defaultElmInitCommands() + lastCustomInitCommands).distinct()
         val outcome = session.withPollingSuspended {
-            AdapterCapabilityVerifier(session).verify()
+            AdapterCapabilityVerifier(
+                session = session,
+                restoreProtocolCode = protoCode,
+                restoreExtraCommands = extraRestores
+            ).verify()
         }
         if (outcome is ObdOutcome.Success) {
             _capabilityReport.value = outcome.value

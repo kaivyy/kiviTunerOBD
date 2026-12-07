@@ -177,7 +177,7 @@ fun LiveDataScreen(
         }
     }
 
-    val supportedDefs = remember(liveSnapshot.activeSupportedPids) {
+    val supportedDefs = remember(liveSnapshot.activeSupportedPids, PidCatalog.registryRevision()) {
         liveSnapshot.activeSupportedPids
             .sorted()
             .mapNotNull { PidCatalog.find(it) }

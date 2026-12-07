@@ -815,9 +815,17 @@ fun ProtocolPickerScreen(
                         val sizeLimit = 512 * 1024
                         val fileName = queryDisplayName(context, uri) ?: "imported_profile"
                         val content = context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val bytes = stream.readBytes()
-                            require(bytes.size <= sizeLimit) { "File exceeds 512 KB limit." }
-                            bytes.toString(Charsets.UTF_8)
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(4096)
+                            var total = 0
+                            while (true) {
+                                val read = stream.read(buf)
+                                if (read <= 0) break
+                                total += read
+                                require(total <= sizeLimit) { "File exceeds 512 KB limit." }
+                                out.write(buf, 0, read)
+                            }
+                            out.toByteArray().toString(Charsets.UTF_8)
                         } ?: error("Unable to read selected file.")
                         fileName to content
                     }

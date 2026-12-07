@@ -2,6 +2,7 @@ package com.kaivylabs.kivitunerobd.diagnostic.pid
 
 import com.kaivylabs.kivitunerobd.diagnostic.obd.EcuMessage
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class PidDefinition(
     val pid: Int,
@@ -670,6 +671,9 @@ object PidCatalog {
 
     private val byPid: Map<Int, PidDefinition> = definitions.associateBy { it.pid }
     private val dynamicByPid = ConcurrentHashMap<Int, PidDefinition>()
+    private val registryRevisionCounter = AtomicInteger(0)
+
+    fun registryRevision(): Int = registryRevisionCounter.get()
 
     fun find(pid: Int): PidDefinition? = byPid[pid] ?: dynamicByPid[pid]
 
@@ -682,10 +686,12 @@ object PidCatalog {
                 dynamicByPid[def.pid] = def
             }
         }
+        registryRevisionCounter.incrementAndGet()
     }
 
     fun clearDynamicDefinitions() {
         dynamicByPid.clear()
+        registryRevisionCounter.incrementAndGet()
     }
 
     fun decodeMode01(

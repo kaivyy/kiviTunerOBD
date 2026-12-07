@@ -157,7 +157,8 @@ class RawSerialProtocolBridge(
         val payload = RawKlineProtocols.Kwp2000Direct.extractPayload(replyNoEcho)
         if (payload != null && payload.isNotEmpty()) {
             val hex = payload.joinToString(" ") { hex2(it.toInt()) }
-            emitAscii("48 6B 10 $hex FF\r>")
+            val cs = RawKlineProtocols.Kwp2000Direct.checksum(byteArrayOf(0x48, 0x6B, 0x10) + payload)
+            emitAscii("48 6B 10 $hex ${hex2(cs)}\r>")
         } else {
             emitAscii("NO DATA\r>")
         }
@@ -176,9 +177,11 @@ class RawSerialProtocolBridge(
                 val current = collected.toByteArray()
                 if (profile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER) {
                     if (GmAldlProtocol.stripEchoAndExtractFrame(current, tx) != null) break
-                } else if (current.size > tx.size + 4) {
-                    val afterEcho = current.copyOfRange(tx.size, current.size)
-                    if (RawKlineProtocols.Kwp2000Direct.verifyChecksum(afterEcho)) break
+                } else {
+                    val hasEcho = current.size >= tx.size &&
+                        current.copyOfRange(0, tx.size).contentEquals(tx)
+                    val candidate = if (hasEcho) current.copyOfRange(tx.size, current.size) else current
+                    if (RawKlineProtocols.Kwp2000Direct.extractPayload(candidate) != null) break
                 }
             }
         }
@@ -187,8 +190,14 @@ class RawSerialProtocolBridge(
 
     private fun parseHexBytes(hex: String): ByteArray {
         val clean = hex.replace(" ", "")
-        if (clean.length < 2 || clean.length % 2 != 0) return ByteArray(0)
-        return clean.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray()
+        if (clean.length < 2 || clean.length % 2 != 0 ||
+            !clean.all { it in '0'..'9' || it in 'A'..'F' || it in 'a'..'f' }
+        ) {
+            return ByteArray(0)
+        }
+        return ByteArray(clean.length / 2) { idx ->
+            clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
     }
 
     private fun emitAscii(text: String) {

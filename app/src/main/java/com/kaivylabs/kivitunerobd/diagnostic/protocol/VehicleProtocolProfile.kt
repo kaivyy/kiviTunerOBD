@@ -266,7 +266,7 @@ enum class VehicleProtocolProfile(
         )
         JOBD_HONDA_MITSUBISHI -> listOf("ATST62")
         UDS_EV_ZEVON_UDS -> listOf("ATCAF1", "ATAL")
-        SAE_J1939_HEAVY_DUTY -> listOf("ATCAF0", "ATSH18EAFF00")
+        SAE_J1939_HEAVY_DUTY -> listOf("ATCAF0", "ATCP18", "ATSHEAFFF9")
         GM_ALDL_OPEL_BLAZER -> listOf("ATALDL8192")
         RAW_KLINE_DIRECT -> listOf("ATKLINE10400")
         DOIP_ETHERNET_UDS -> listOf("ATDOIP")
