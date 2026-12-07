@@ -2,7 +2,7 @@
 
 ## Offline-First Commitment
 
-**kiviTunerOBD** is an offline-first OBD-II diagnostic and live monitoring application. It contains no analytics SDKs, no crash telemetry uploaders, no advertising networks, and no remote account or cloud synchronization services.
+**kiviTunerOBD** is an offline-first OBD-II diagnostic and live monitoring application. It contains no analytics SDKs, no crash telemetry uploaders, no advertising networks, and no remote account or cloud synchronization services. The optional GitHub Releases update checker (toggleable in Settings) queries public GitHub Release metadata only when enabled and online while idle, without sending any personal, device, or vehicle data.
 
 ## Local Data Stored on Device
 
@@ -31,7 +31,8 @@ Cloud backup and device-to-device transfer are explicitly disabled (`android:all
 | `BLUETOOTH_CONNECT` | Android 12+ (API 31+) | List paired adapters and open RFCOMM / BLE GATT connections | Only when opening BT Classic or BLE adapter dialogs |
 | `BLUETOOTH`, `BLUETOOTH_ADMIN`, `ACCESS_FINE_LOCATION` | Android <= 11 (API <= 30) | Required by legacy Android Bluetooth Classic and BLE scan APIs (`maxSdkVersion="30"`) | Only when scanning on Android <= 11 |
 | `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `CHANGE_NETWORK_STATE` | All supported APIs | Locate the active `TRANSPORT_WIFI` `Network` to bind local ELM327 TCP sockets without falling back to cellular data | Only when using Wi-Fi TCP adapter mode |
-| `INTERNET` | All supported APIs | Required by Android to open local TCP `Socket` connections to Wi-Fi OBD adapters (`192.168.0.10:35000`); app makes zero cloud/internet calls | Install-time normal permission; cleartext HTTP traffic disabled |
+| `INTERNET` | All supported APIs | Open local TCP `Socket` connections to Wi-Fi/DoIP OBD adapters and fetch public GitHub Releases metadata/APKs in **Settings -> App Updates** (toggleable; zero personal or vehicle data sent) | Install-time normal permission; cleartext HTTP traffic disabled |
+| `REQUEST_INSTALL_PACKAGES` | Android 8.0+ (API 26+) | Allow Android's system package installer to verify and apply signed GitHub Release APKs downloaded by the user in **Settings -> App Updates** (for direct GitHub distribution; omitted when packaging Google Play flavor builds) | Only when user grants "Allow from this source" to install an update |
 | Android USB Host (`usb.host` feature + runtime dialog) | All supported APIs | Access attached USB OTG FTDI/CP210x/CH34x/PL2303/CDC-ACM adapters via `UsbManager.requestPermission` | Only when user connects a USB OTG adapter |
 
 ## Google Play Data Safety Form Summary

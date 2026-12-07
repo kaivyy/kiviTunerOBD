@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.1] - 2026-12-07 (In-App GitHub Updater, Read-Only TCM Scan, Oscilloscope Charts & Beginner Guide)
+
+### Added
+- Zero-dependency in-app GitHub Releases updater (`AppUpdaterManager`, `GitHubUpdateHttpClient`, `UpdateUrlValidator`, `ApkInstallLauncher`, `AppUpdateScreen`) in `Settings -> App Updates` supporting Android 7-15, toggleable auto-check, strict HTTPS GitHub allowlisting with manual redirect validation, 50 MB download cap, fail-closed `SHA-256` verification against `SHA256SUMS.txt`, Android 11 permission-restart cache recovery, and scoped `FileProvider` APK installs.
+- Safe read-only **Direct CAN TCM Scan** (`DiagnosticService.scanTcmDtcs`, Diagnostics -> `Transmission (TCM)`): queries physical CAN transmission addresses (`7E1 -> 7E9` for 11-bit CAN, `18DA18F1 -> 18DAF118` for 29-bit CAN) across Modes `03`/`07`/`0A` and Default-Session UDS `19 02` (with NRC `0x31` fallback), filters non-TCM ECU echoes for cheap clones, never issues clear commands to TCM, and always restores default ECM `ATSH`/`ATCEA` headers inside `NonCancellable`.
+- Professional **Telemetry Oscilloscope** (`TelemetryChartMath`, `TelemetryCharts`, `LiveTelemetryStore`): `Split Lanes` / `Overlay` modes, `Smooth` (zero-phase time-aware Gaussian filter + Fritsch-Carlson monotone cubic spline) vs raw `Sharp` traces, synchronized `15s`/`30s`/`60s`/`All` time zoom backed by a 70-second (`1,200`-sample max) timed ring buffer, left-edge boundary interpolation, unit-aware `minSpan`/`floorMin` scaling in `UnitConverter.chartScaleHints`, display bucket downsampling (`<= 110` rendered points), interactive touch crosshair inspecting exact raw ECU readings, and smooth continuous drive-cycle waveforms in `SimulatedElmTransport`.
+- Rewritten beginner-friendly 5-tab bilingual **How to Use / Panduan Penggunaan** guide (`Quick Start`, `Glossary & Ranges` with `P/C/B/U` code letters and typical gasoline normal ranges, `App Menus`, `Vehicles`, and 7 interactive `Troubleshooting` FAQs + direct offline simulator launch button).
+
+### Fixed
+- Resolved live telemetry chart window shrinking and 1-byte staircase cliffs across `LiveTelemetryStore`, `TelemetryChartMath`, `LiveDataScreen`, `DashboardScreen`, `MetricCards`, `HistoryAndPlaybackDialogs`, and `SimulatedElmTransport`.
+- Fixed `AppContainer.resetData()` to cancel any active update download cleanly without resetting `autoCheckUpdatesEnabled`, synced `DiagnosticReportFormatter` sections for TCM scans, and ensured clean session/navigation handling across all 6 audit findings (`TcmScanAndAuditFixesTest`).
+
+### Verified
+- Local Gradle verification passed with `35` test suites (`135` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 3`, `versionName = "0.2.1"`).
+
 ## [0.2.0] - 2026-12-07 (Multi-Vehicle Protocols, SQLite Anti-Bloat v3 & UI/Concurrency Hardening)
 
 ### Added
