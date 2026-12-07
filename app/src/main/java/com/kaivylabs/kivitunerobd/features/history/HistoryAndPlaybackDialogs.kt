@@ -347,6 +347,27 @@ fun ScanHistoryScreen(
                                             }
                                         }
 
+                                        if (session.sampleCount > 0) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                KiviPrimaryButton(
+                                                    text = kiviText("Playback", "Putar Ulang"),
+                                                    onClick = { onOpenPlayback(session.id) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                KiviSecondaryButton(
+                                                    text = kiviText("Export CSV", "Ekspor CSV"),
+                                                    onClick = {
+                                                        pendingCsvSessionId = session.id
+                                                        csvLauncher.launch("kiviTunerOBD_${fileTimestamp(session.startedAtMs)}.csv")
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+
                                         if (!session.reportText.isNullOrBlank()) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -367,16 +388,18 @@ fun ScanHistoryScreen(
                                                             )
                                                             putExtra(Intent.EXTRA_TEXT, session.reportText)
                                                         }
-                                                        context.startActivity(
-                                                            Intent.createChooser(
-                                                                intent,
-                                                                localizedText(
-                                                                    language,
-                                                                    "Share Report",
-                                                                    "Bagikan Laporan"
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent.createChooser(
+                                                                    intent,
+                                                                    localizedText(
+                                                                        language,
+                                                                        "Share Report",
+                                                                        "Bagikan Laporan"
+                                                                    )
                                                                 )
                                                             )
-                                                        )
+                                                        }
                                                     },
                                                     modifier = Modifier.weight(1f)
                                                 )
@@ -389,28 +412,7 @@ fun ScanHistoryScreen(
                                                     modifier = Modifier.weight(1f)
                                                 )
                                             }
-                                        }
-
-                                        if (session.sampleCount > 0) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                KiviPrimaryButton(
-                                                    text = kiviText("Playback", "Putar Ulang"),
-                                                    onClick = { onOpenPlayback(session.id) },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                KiviSecondaryButton(
-                                                    text = kiviText("Export CSV", "Ekspor CSV"),
-                                                    onClick = {
-                                                        pendingCsvSessionId = session.id
-                                                        csvLauncher.launch("kiviTunerOBD_${fileTimestamp(session.startedAtMs)}.csv")
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                        } else if (session.reportText.isNullOrBlank()) {
+                                        } else {
                                             KiviDangerButton(
                                                 text = kiviText("Delete Session", "Hapus Sesi"),
                                                 onClick = {
@@ -609,11 +611,12 @@ fun SessionPlaybackScreen(
 
             currentFrame?.valuesByPid?.entries?.forEach { (pid, raw) ->
                 val def = PidCatalog.find(pid)
-                val (conv, unit) = if (def != null) {
+                val (conv, rawUnit) = if (def != null) {
                     UnitConverter.convert(raw, def.unitKind, unitPreferences)
                 } else {
                     raw to ""
                 }
+                val unit = def?.customUnitLabel ?: rawUnit
                 val formatted = String.format(Locale.US, "%.${def?.decimals ?: 1}f", conv)
                 Row(
                     modifier = Modifier

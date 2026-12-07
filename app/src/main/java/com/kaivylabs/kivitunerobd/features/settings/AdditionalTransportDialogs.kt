@@ -6,16 +6,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,14 +27,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kaivylabs.kivitunerobd.design.components.KiviDangerButton
+import com.kaivylabs.kivitunerobd.design.components.KiviDangerOutlineButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSecondaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSubpageScaffold
+import com.kaivylabs.kivitunerobd.design.components.KiviTextField
 import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedBadgeLabel
@@ -56,7 +59,6 @@ import com.kaivylabs.kivitunerobd.transport.wifi.WifiEndpointValidator
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UsbOtgScreen(
     connectionCoordinator: ConnectionCoordinator,
@@ -92,12 +94,12 @@ fun UsbOtgScreen(
     val baudChoices: List<Pair<String, Int?>> = remember {
         listOf(
             "Auto" to null,
-            "8192 (ALDL)" to 8192,
-            "10400 (K-Line)" to 10400,
+            "8192" to 8192,
+            "10400" to 10400,
+            "9600" to 9600,
             "38400" to 38400,
             "115200" to 115200,
-            "500000" to 500000,
-            "9600" to 9600
+            "500000" to 500000
         )
     }
 
@@ -192,7 +194,7 @@ fun UsbOtgScreen(
                 modifier = Modifier.weight(1f)
             )
             if (connectionState.isSessionActive) {
-                KiviDangerButton(
+                KiviDangerOutlineButton(
                     text = kiviText("Disconnect", "Putuskan"),
                     onClick = onDisconnect,
                     enabled = !isBusy,
@@ -201,114 +203,213 @@ fun UsbOtgScreen(
             }
         }
 
-        Text(kiviText("USB Protocol Mode", "Mode Protokol USB"), style = KiviTypography.cardTitle, color = colors.textPrimary)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(KiviShapes.Medium)
+                .background(colors.surface)
+                .border(1.dp, colors.border, KiviShapes.Medium)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            listOf(
-                false to kiviText("ELM327 USB", "ELM327 USB"),
-                true to kiviText("Raw FTDI (ALDL / KKL)", "Raw FTDI (ALDL / KKL)")
-            ).forEach { (isRaw, title) ->
-                val active = rawMode == isRaw
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(if (active) colors.activeCapsule else colors.surface)
-                        .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
-                        .clickable(role = Role.RadioButton) {
-                            rawMode = isRaw
-                            selectedBaud = if (isRaw) rawProfileChoice.defaultBaud else null
-                        }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
+            Text(
+                text = kiviText("USB Protocol Mode", "Mode Protokol USB"),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceSecondary)
+                    .border(1.dp, colors.border, CircleShape)
+                    .padding(3.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = title,
-                        style = KiviTypography.caption,
-                        color = if (active) colors.navActiveText else colors.textSecondary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    listOf(
+                        false to "ELM327 USB",
+                        true to "Raw FTDI"
+                    ).forEach { (isRaw, title) ->
+                        val active = rawMode == isRaw
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(CircleShape)
+                                .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
+                                .border(
+                                    width = if (active) 1.dp else 0.dp,
+                                    color = if (active) colors.accent else colors.surfaceSecondary,
+                                    shape = CircleShape
+                                )
+                                .clickable(role = Role.RadioButton) {
+                                    rawMode = isRaw
+                                    selectedBaud = if (isRaw) rawProfileChoice.defaultBaud else null
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = title,
+                                style = KiviTypography.caption.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (active) colors.navActiveText else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
-        }
-        if (rawMode) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+
+            if (rawMode) {
                 listOf(
-                    VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER to "Opel Blazer ALDL (8192)",
-                    VehicleProtocolProfile.RAW_KLINE_DIRECT to "Direct K-Line (10400)"
-                ).forEach { (prof, title) ->
+                    Triple(
+                        VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER,
+                        kiviText("Opel Blazer / GM ALDL", "Opel Blazer / GM ALDL"),
+                        "8192 baud | Delco OBD-I / .adx"
+                    ),
+                    Triple(
+                        VehicleProtocolProfile.RAW_KLINE_DIRECT,
+                        kiviText("Direct USB K-Line", "USB K-Line Langsung"),
+                        "10400 baud | KKL / L9637D / Moto"
+                    )
+                ).forEach { (prof, title, subtitle) ->
                     val active = rawProfileChoice == prof
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(CircleShape)
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(KiviShapes.Small)
                             .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
-                            .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
+                            .border(1.dp, if (active) colors.accent else colors.border, KiviShapes.Small)
                             .clickable(role = Role.RadioButton) {
                                 rawProfileChoice = prof
                                 selectedBaud = prof.defaultBaud
                             }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = title,
-                            style = KiviTypography.caption,
-                            color = if (active) colors.accentHighlight else colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = title,
+                                style = KiviTypography.cardTitle.copy(fontSize = 13.5.sp),
+                                color = if (active) colors.navActiveText else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = subtitle,
+                                style = KiviTypography.caption,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (active) {
+                            Text(
+                                text = kiviText("Active", "Aktif"),
+                                style = KiviTypography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.accentHighlight,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Text(kiviText("Baud Rate", "Laju Baud"), style = KiviTypography.cardTitle, color = colors.textPrimary)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(KiviShapes.Medium)
+                .background(colors.surface)
+                .border(1.dp, colors.border, KiviShapes.Medium)
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            baudChoices.forEach { (label, baud) ->
-                val active = selectedBaud == baud
-                Box(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(CircleShape)
-                        .background(if (active) colors.activeCapsule else colors.surface)
-                        .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
-                        .clickable(role = Role.RadioButton) { selectedBaud = baud }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
+            Text(
+                text = kiviText("Baud Rate", "Laju Baud"),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            baudChoices.chunked(3).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = label,
-                        style = KiviTypography.caption,
-                        color = if (active) colors.navActiveText else colors.textSecondary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    rowItems.forEach { (label, baud) ->
+                        val active = selectedBaud == baud
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
+                                .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
+                                .clickable(role = Role.RadioButton) { selectedBaud = baud }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = KiviTypography.caption.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (active) colors.navActiveText else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    repeat(3 - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
+            val baudHint = when (selectedBaud) {
+                null -> kiviText("Active: Auto-baud ATI scan", "Aktif: Auto-baud ATI otomatis")
+                8192 -> "Active: 8192 bps (GM ALDL OBD-I)"
+                10400 -> "Active: 10400 bps (ISO 9141 / KWP2000)"
+                else -> "Active: $selectedBaud bps"
+            }
+            Text(
+                text = baudHint,
+                style = KiviTypography.caption,
+                color = colors.textSecondary
+            )
         }
 
         if (devices.isEmpty()) {
-            Text(
-                text = kiviText(
-                    "No supported USB serial adapters detected. Attach a USB-to-OBD adapter with an OTG cable and tap Refresh Devices.",
-                    "Adaptor serial USB tidak terdeteksi. Pasang kabel USB-OBD dengan adaptor OTG lalu ketuk Muat Ulang."
-                ),
-                style = KiviTypography.body,
-                color = colors.textSecondary
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(KiviShapes.Medium)
+                    .background(colors.surface)
+                    .border(1.dp, colors.border, KiviShapes.Medium)
+                    .padding(14.dp)
+            ) {
+                Text(
+                    text = kiviText(
+                        "No supported USB serial adapters detected. Attach a USB-to-OBD adapter with an OTG cable and tap Refresh Devices.",
+                        "Adaptor serial USB tidak terdeteksi. Pasang kabel USB-OBD dengan adaptor OTG lalu ketuk Muat Ulang."
+                    ),
+                    style = KiviTypography.body,
+                    color = colors.textSecondary
+                )
+            }
         } else {
             devices.forEach { info ->
                 val permText = if (info.hasPermission) {
@@ -319,9 +420,9 @@ fun UsbOtgScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(KiviShapes.Small)
+                        .clip(KiviShapes.Medium)
                         .background(colors.surface)
-                        .border(1.dp, colors.border, KiviShapes.Small)
+                        .border(1.dp, colors.border, KiviShapes.Medium)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -335,6 +436,7 @@ fun UsbOtgScreen(
                         text = if (info.hasPermission) kiviText("Connect USB", "Hubungkan USB") else kiviText("Grant & Connect", "Izinkan & Hubungkan"),
                         onClick = { connectUsbDevice(info) },
                         enabled = !isBusy,
+                        loading = isBusy,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -364,22 +466,12 @@ fun WifiTcpScreen(
 
     val startDoip = activeProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS
     var useDoipMode by remember(activeProfile) { mutableStateOf(startDoip) }
-    var hostInput by remember(startDoip) { mutableStateOf(if (startDoip) "192.168.0.10" else "192.168.0.10") }
+    var hostInput by remember(startDoip) { mutableStateOf("192.168.0.10") }
     var portInput by remember(startDoip) { mutableStateOf(if (startDoip) "13400" else "35000") }
     var ecuLogicalHex by remember { mutableStateOf("1000") }
     var doipTargets by remember { mutableStateOf<List<DoipVehicleAnnouncement>>(emptyList()) }
     var isBusy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = colors.accent,
-        unfocusedBorderColor = colors.controlBorder,
-        focusedLabelColor = colors.accentHighlight,
-        unfocusedLabelColor = colors.textSecondary,
-        focusedTextColor = colors.textPrimary,
-        unfocusedTextColor = colors.textPrimary,
-        cursorColor = colors.accentHighlight
-    )
 
     fun connectWifi() {
         val validated = WifiEndpointValidator.validate(hostInput, portInput)
@@ -444,36 +536,53 @@ fun WifiTcpScreen(
             color = colors.textSecondary
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceSecondary)
+                .border(1.dp, colors.border, CircleShape)
+                .padding(3.dp)
         ) {
-            listOf(
-                false to "ELM327 Wi-Fi (35000)",
-                true to "DoIP Ethernet (13400)"
-            ).forEach { (isDoip, label) ->
-                val active = useDoipMode == isDoip
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(if (active) colors.activeCapsule else colors.surface)
-                        .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
-                        .clickable(role = Role.RadioButton) {
-                            useDoipMode = isDoip
-                            portInput = if (isDoip) "13400" else "35000"
-                        }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        style = KiviTypography.caption,
-                        color = if (active) colors.navActiveText else colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    false to "ELM327 Wi-Fi (35000)",
+                    true to "DoIP Ethernet (13400)"
+                ).forEach { (isDoip, label) ->
+                    val active = useDoipMode == isDoip
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
+                            .border(
+                                width = if (active) 1.dp else 0.dp,
+                                color = if (active) colors.accent else colors.surfaceSecondary,
+                                shape = CircleShape
+                            )
+                            .clickable(role = Role.RadioButton) {
+                                useDoipMode = isDoip
+                                portInput = if (isDoip) "13400" else "35000"
+                            }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = KiviTypography.caption.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (active) colors.navActiveText else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -508,14 +617,12 @@ fun WifiTcpScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            OutlinedTextField(
+            KiviTextField(
                 value = ecuLogicalHex,
-                onValueChange = { ecuLogicalHex = it.filter { ch -> ch.isDigit() || ch.uppercaseChar() in 'A'..'F' }.take(4) },
-                label = { Text(kiviText("ECU Logical Address (Hex)", "Alamat Logis ECU (Hex)"), maxLines = 1) },
-                singleLine = true,
-                colors = fieldColors,
-                shape = KiviShapes.Small,
-                modifier = Modifier.fillMaxWidth()
+                onValueChange = { ecuLogicalHex = it.filter { ch -> ch.isDigit() || ch.uppercaseChar() in 'A'..'F' }.uppercase().take(4) },
+                label = kiviText("ECU Logical Address (Hex)", "Alamat Logis ECU (Hex)"),
+                placeholder = "1000",
+                singleLine = true
             )
         } else {
             Row(
@@ -536,25 +643,21 @@ fun WifiTcpScreen(
             }
         }
 
-        OutlinedTextField(
+        KiviTextField(
             value = hostInput,
             onValueChange = { hostInput = it },
-            label = { Text(kiviText("Adapter IP / Host", "IP / Host Adaptor"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = KiviShapes.Small,
-            modifier = Modifier.fillMaxWidth()
+            label = kiviText("Adapter IP / Host", "IP / Host Adaptor"),
+            placeholder = "192.168.0.10",
+            singleLine = true
         )
 
-        OutlinedTextField(
+        KiviTextField(
             value = portInput,
             onValueChange = { portInput = it.filter { ch -> ch.isDigit() } },
-            label = { Text(kiviText("TCP Port", "Port TCP"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            label = kiviText("TCP Port", "Port TCP"),
+            placeholder = if (useDoipMode) "13400" else "35000",
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            colors = fieldColors,
-            shape = KiviShapes.Small,
-            modifier = Modifier.fillMaxWidth()
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
         )
 
         Row(

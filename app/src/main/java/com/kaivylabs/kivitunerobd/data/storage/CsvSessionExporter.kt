@@ -32,9 +32,11 @@ object CsvSessionExporter {
             add("simulated")
             for (pid in pids) {
                 val def = PidCatalog.find(pid)
-                val unit = def?.let { UnitConverter.convert(0.0, it.unitKind, unitPreferences).second } ?: ""
+                val unit = def?.let {
+                    it.customUnitLabel ?: UnitConverter.convert(0.0, it.unitKind, unitPreferences).second
+                } ?: ""
                 val hex = pid.toString(16).uppercase().padStart(2, '0')
-                val label = def?.let { "01${hex}_${it.shortName}" } ?: "PID_0x$hex"
+                val label = def?.let { "${it.hexCode}_${it.shortName}" } ?: "PID_0x$hex"
                 add(if (unit.isNotBlank()) "$label ($unit)" else label)
             }
         }

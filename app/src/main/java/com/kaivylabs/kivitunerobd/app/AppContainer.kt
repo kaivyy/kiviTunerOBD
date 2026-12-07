@@ -997,7 +997,8 @@ class AppContainer(appContext: Context) {
             mode06 = snapshot.mode06,
             mode05 = snapshot.mode05,
             unitPreferences = units,
-            generatedAtMs = System.currentTimeMillis()
+            generatedAtMs = System.currentTimeMillis(),
+            vehicleProfile = connectionCoordinator.activeProfile.value
         )
 
         storageRepository.updateSessionDiagnosticSummary(

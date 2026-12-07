@@ -269,19 +269,22 @@ fun DiagnosticsScreen(
             mode06 = diagnosticSnapshot.mode06,
             mode05 = diagnosticSnapshot.mode05,
             unitPreferences = unitPreferences,
-            generatedAtMs = System.currentTimeMillis()
+            generatedAtMs = System.currentTimeMillis(),
+            vehicleProfile = activeProfile
         )
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, localizedText(language, "kiviTunerOBD Diagnostic Report", "Laporan Diagnostik kiviTunerOBD"))
             putExtra(Intent.EXTRA_TEXT, reportText)
         }
-        context.startActivity(
-            Intent.createChooser(
-                shareIntent,
-                localizedText(language, "Share Diagnostic Report", "Bagikan Laporan Diagnostik")
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(
+                    shareIntent,
+                    localizedText(language, "Share Diagnostic Report", "Bagikan Laporan Diagnostik")
+                )
             )
-        )
+        }
     }
 
     val useTwoColumns = widthTier != WindowWidthTier.COMPACT

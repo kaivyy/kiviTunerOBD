@@ -5,6 +5,10 @@ import com.kaivylabs.kivitunerobd.core.model.TemperatureUnit
 import com.kaivylabs.kivitunerobd.core.model.UnitPreferences
 import com.kaivylabs.kivitunerobd.core.model.VehicleProfile
 import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcRecord
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCategory
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidDefinition
+import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitKind
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -157,5 +161,57 @@ class CsvSessionExporterTest {
         assertEquals("plain", CsvSessionExporter.escapeCsv("plain"))
         assertEquals("\"a,b\"", CsvSessionExporter.escapeCsv("a,b"))
         assertEquals("\"say \"\"hi\"\"\"", CsvSessionExporter.escapeCsv("say \"hi\""))
+    }
+
+    @Test
+    fun `exporter uses EXT header and customUnitLabel for extended and custom pids`() = runBlocking {
+        val customPid = 0x5010
+        PidCatalog.registerDynamicDefinitions(
+            listOf(
+                PidDefinition(
+                    pid = customPid,
+                    name = "Injector Duty",
+                    shortName = "INJDUTY",
+                    category = PidCategory.OEM_ENHANCED,
+                    unitKind = UnitKind.NONE,
+                    expectedDataBytes = 1,
+                    customUnitLabel = "degCW",
+                    decode = { 0.0 }
+                )
+            )
+        )
+        try {
+            val baseTs = 1_700_000_000_000L
+            val samples = listOf(
+                LiveDataSampleRow(baseTs, PidCatalog.EXT_EV_SOC, "7E8", 82.5),
+                LiveDataSampleRow(baseTs + 20L, customPid, "GM-ALDL-F4", 12.0)
+            )
+            val session = DiagnosticSessionSummary(
+                id = "s-ext",
+                vehicleId = null,
+                adapterName = "Sim",
+                protocolName = "UDS",
+                isSimulated = true,
+                startedAtMs = baseTs,
+                endedAtMs = baseTs + 100L,
+                milOn = false,
+                dtcSummary = null,
+                readinessSummary = null,
+                reportText = null,
+                sampleCount = 2
+            )
+            val sb = StringBuilder()
+            CsvSessionExporter.export(
+                session = session,
+                repository = InMemoryCsvRepo(samples),
+                unitPreferences = UnitPreferences(),
+                out = sb
+            )
+            val header = sb.toString().lines().first()
+            assertTrue(header.contains("EXT-1001_HV SOC (%)"))
+            assertTrue(header.contains("EXT-5010_INJDUTY (degCW)"))
+        } finally {
+            PidCatalog.clearDynamicDefinitions()
+        }
     }
 }

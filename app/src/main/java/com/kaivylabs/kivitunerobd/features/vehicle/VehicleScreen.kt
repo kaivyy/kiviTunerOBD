@@ -3,12 +3,12 @@ package com.kaivylabs.kivitunerobd.features.vehicle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,8 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,9 +28,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kaivylabs.kivitunerobd.app.DiagnosticOperation
 import com.kaivylabs.kivitunerobd.app.DiagnosticSnapshot
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
@@ -43,12 +43,14 @@ import com.kaivylabs.kivitunerobd.design.components.KiviDangerOutlineButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSecondaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSubpageScaffold
+import com.kaivylabs.kivitunerobd.design.components.KiviTextField
 import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedText
 import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolGroup
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 
 @Composable
@@ -64,7 +66,8 @@ fun VehicleScreen(
     onReadVehicleInfo: () -> Unit,
     onDismissError: () -> Unit,
     onOpenAdapterSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO
 ) {
     val colors = KiviTheme.colors
     val activeVehicle = vehicles.firstOrNull { it.id == activeVehicleId }
@@ -135,12 +138,20 @@ fun VehicleScreen(
                 ?.take(6)
                 ?.joinToString(" | ") { "${it.label} ${it.count}" }
 
+            val vinFieldLabel = if (
+                activeProfile == VehicleProtocolProfile.UDS_EV_ZEVON_UDS ||
+                activeProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS
+            ) {
+                "VIN (UDS 22F190)"
+            } else {
+                "VIN (Mode 0902)"
+            }
             Text(
                 text = kiviText("ECU Identity & Protocol", "Identitas ECU & Protokol"),
                 style = KiviTypography.sectionTitle,
                 color = colors.textPrimary
             )
-            IdentityRow("VIN (Mode 0902)", vinText)
+            IdentityRow(vinFieldLabel, vinText)
             if (!vinMetaText.isNullOrBlank()) {
                 IdentityRow(kiviText("Decoded VIN Identity", "Identitas VIN"), vinMetaText)
             }
@@ -168,11 +179,15 @@ fun VehicleScreen(
             }
 
             if (connectionState.isSessionActive) {
+                val isUdsProfile = activeProfile == VehicleProtocolProfile.UDS_EV_ZEVON_UDS ||
+                    activeProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS
                 val isReading = diagnosticSnapshot.busyOperation == DiagnosticOperation.VEHICLE_INFO
                 Spacer(modifier = Modifier.height(4.dp))
                 KiviPrimaryButton(
                     text = if (isReading) {
                         kiviText("Reading ECU Info...", "Membaca Info ECU...")
+                    } else if (isUdsProfile) {
+                        kiviText("Read ECU Info (UDS / 09)", "Baca Info ECU (UDS / 09)")
                     } else {
                         kiviText("Read ECU Info (09)", "Baca Info ECU (09)")
                     },
@@ -351,98 +366,132 @@ fun VehicleEditorScreen(
     }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = colors.accent,
-        unfocusedBorderColor = colors.controlBorder,
-        focusedLabelColor = colors.accentHighlight,
-        unfocusedLabelColor = colors.textSecondary,
-        focusedTextColor = colors.textPrimary,
-        unfocusedTextColor = colors.textPrimary,
-        cursorColor = colors.accentHighlight
-    )
-
     KiviSubpageScaffold(
         title = if (initial == null) kiviText("Add Vehicle", "Tambah Kendaraan") else kiviText("Edit Vehicle", "Ubah Kendaraan"),
         subtitle = kiviText("Save local vehicle profile and VIN identity", "Simpan profil kendaraan lokal & identitas VIN"),
         onBack = onBack,
         modifier = modifier
     ) {
-        OutlinedTextField(
-            value = manufacturer,
-            onValueChange = { manufacturer = it; validationError = null },
-            label = { Text(kiviText("Manufacturer", "Merek / Pabrikan"), maxLines = 1) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = KiviShapes.Small,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = model,
-            onValueChange = { model = it; validationError = null },
-            label = { Text("Model", maxLines = 1) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = KiviShapes.Small,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = yearText,
-            onValueChange = { yearText = it.filter(Char::isDigit).take(4); validationError = null },
-            label = { Text(kiviText("Model Year (optional)", "Tahun Pembuatan (opsional)"), maxLines = 1) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            colors = fieldColors,
-            shape = KiviShapes.Small,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = engineInfo,
-            onValueChange = { engineInfo = it },
-            label = { Text(kiviText("Engine Code (optional)", "Kode / Tipe Mesin (opsional)"), maxLines = 1) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = KiviShapes.Small,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = vinText,
-            onValueChange = { vinText = it.uppercase().take(17); validationError = null },
-            label = { Text(kiviText("17-Character VIN (optional)", "Nomor Rangka / VIN 17 Karakter (opsional)"), maxLines = 1) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = KiviShapes.Small,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Text(
-            text = kiviText("Default Diagnostic Protocol", "Protokol Diagnostik Bawaan"),
-            style = KiviTypography.cardTitle,
-            color = colors.textPrimary
-        )
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .clip(KiviShapes.Medium)
+                .background(colors.surface)
+                .border(1.dp, colors.border, KiviShapes.Medium)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            VehicleProtocolProfile.entries.forEach { prof ->
-                val active = selectedProfileId == prof.id
-                Box(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(CircleShape)
-                        .background(if (active) colors.activeCapsule else colors.surface)
-                        .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
-                        .clickable(role = Role.RadioButton) { selectedProfileId = prof.id }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = prof.localizedTitle(language),
-                        style = KiviTypography.caption,
-                        color = if (active) colors.accentHighlight else colors.textSecondary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+            Text(
+                text = kiviText("Vehicle Identity", "Identitas Kendaraan"),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            KiviTextField(
+                value = manufacturer,
+                onValueChange = { manufacturer = it; validationError = null },
+                label = kiviText("Manufacturer", "Merek / Pabrikan"),
+                placeholder = kiviText("e.g. Toyota, Opel, Honda, Hyundai", "mis. Toyota, Opel, Daihatsu, Wuling"),
+                singleLine = true
+            )
+            KiviTextField(
+                value = model,
+                onValueChange = { model = it; validationError = null },
+                label = "Model",
+                placeholder = kiviText("e.g. Avanza, Blazer, Civic, Ioniq 5", "mis. Avanza, Blazer, Brio, Ioniq 5"),
+                singleLine = true
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                KiviTextField(
+                    value = yearText,
+                    onValueChange = { yearText = it.filter(Char::isDigit).take(4); validationError = null },
+                    label = kiviText("Year (optional)", "Tahun (opsional)"),
+                    placeholder = "2008",
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(0.44f)
+                )
+                KiviTextField(
+                    value = engineInfo,
+                    onValueChange = { engineInfo = it },
+                    label = kiviText("Engine (optional)", "Mesin (opsional)"),
+                    placeholder = kiviText("e.g. K3-VE / 2.2L", "mis. K3-VE / 2.2 SOHC"),
+                    singleLine = true,
+                    modifier = Modifier.weight(0.56f)
+                )
+            }
+            KiviTextField(
+                value = vinText,
+                onValueChange = { vinText = it.uppercase().take(17); validationError = null },
+                label = kiviText("17-Character VIN (optional)", "Nomor Rangka / VIN 17 Karakter (opsional)"),
+                placeholder = "MHF...",
+                singleLine = true
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(KiviShapes.Medium)
+                .background(colors.surface)
+                .border(1.dp, colors.border, KiviShapes.Medium)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = kiviText("Default Diagnostic Protocol", "Protokol Diagnostik Bawaan"),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            ProtocolGroup.entries.forEach { group ->
+                Text(
+                    text = group.localizedLabel(language),
+                    style = KiviTypography.caption,
+                    color = colors.textSecondary
+                )
+                VehicleProtocolProfile.entries.filter { it.group == group }.forEach { prof ->
+                    val active = selectedProfileId == prof.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 46.dp)
+                            .clip(KiviShapes.Small)
+                            .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
+                            .border(1.dp, if (active) colors.accent else colors.border, KiviShapes.Small)
+                            .clickable(role = Role.RadioButton) { selectedProfileId = prof.id }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = prof.localizedTitle(language),
+                            style = KiviTypography.body.copy(fontSize = 13.sp),
+                            color = if (active) colors.navActiveText else colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (active) kiviText("Active", "Aktif") else prof.requiredAdapterBadge(language),
+                                style = KiviTypography.caption.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (active) colors.accentHighlight else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }

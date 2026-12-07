@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,10 +26,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -155,23 +161,41 @@ fun KiviTunerObdRoot(
         val widthTier = windowWidthTierFor(maxWidth.value.toInt())
 
         Box(modifier = Modifier.fillMaxSize()) {
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var isResumed by remember(lifecycleOwner) {
+                mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            }
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, _ ->
+                    isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+            val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+
             val bottomBackdropLayer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 rememberGraphicsLayer()
             } else {
                 null
             }
-            val contentModifier = if (bottomBackdropLayer != null) {
-                Modifier
-                    .fillMaxSize()
-                    .drawWithContent {
-                        bottomBackdropLayer.record {
+            val useHardwareBackdrop = bottomBackdropLayer != null && isResumed && isWindowFocused
+            val contentModifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .drawWithContent {
+                    val layer = bottomBackdropLayer
+                    if (layer != null && isResumed && isWindowFocused && size.width > 0f && size.height > 0f) {
+                        layer.record {
                             this@drawWithContent.drawContent()
                         }
-                        drawLayer(bottomBackdropLayer)
+                        drawLayer(layer)
+                    } else {
+                        drawContent()
                     }
-            } else {
-                Modifier.fillMaxSize()
-            }
+                }
 
             Box(modifier = contentModifier) {
                 NavHost(
@@ -302,6 +326,7 @@ fun KiviTunerObdRoot(
                             diagnosticSnapshot = diagnosticSnapshot,
                             vehicles = vehicles,
                             activeVehicleId = activeVehicleId,
+                            activeProfile = activeProfile,
                             onOpenAddVehicle = { openSubroute(AppRoutes.vehicleEditor(null)) },
                             onOpenEditVehicle = { id -> openSubroute(AppRoutes.vehicleEditor(id)) },
                             onSelectVehicle = { container.selectVehicle(it) },
@@ -626,7 +651,7 @@ fun KiviTunerObdRoot(
                 currentDestination = currentDestination,
                 widthTier = widthTier,
                 onSelect = ::navigateToTab,
-                backdropLayer = bottomBackdropLayer,
+                backdropLayer = if (useHardwareBackdrop) bottomBackdropLayer else null,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }

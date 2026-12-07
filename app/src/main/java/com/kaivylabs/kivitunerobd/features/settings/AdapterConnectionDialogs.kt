@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,6 +45,7 @@ import com.kaivylabs.kivitunerobd.design.components.KiviDangerOutlineButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSecondaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSubpageScaffold
+import com.kaivylabs.kivitunerobd.design.components.KiviTextField
 import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedBadgeLabel
@@ -795,16 +794,6 @@ fun ProtocolPickerScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showRawElmList by remember { mutableStateOf(false) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = colors.accent,
-        unfocusedBorderColor = colors.controlBorder,
-        focusedLabelColor = colors.accentHighlight,
-        unfocusedLabelColor = colors.textSecondary,
-        focusedTextColor = colors.textPrimary,
-        unfocusedTextColor = colors.textPrimary,
-        cursorColor = colors.accentHighlight
-    )
-
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -954,19 +943,16 @@ fun ProtocolPickerScreen(
                 style = KiviTypography.cardTitle,
                 color = colors.textPrimary
             )
-            OutlinedTextField(
+            KiviTextField(
                 value = initDraft,
                 onValueChange = { initDraft = it },
-                label = {
-                    Text(
-                        kiviText("Comma or newline separated (e.g. ATIB96, ATIIA13, ATSH8113F1)", "Pisahkan koma/baris (mis. ATIB96, ATIIA13, ATSH8113F1)"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                colors = fieldColors,
-                shape = KiviShapes.Small,
-                modifier = Modifier.fillMaxWidth()
+                label = kiviText(
+                    "Comma or newline separated",
+                    "Pisahkan dengan koma atau baris baru"
+                ),
+                placeholder = "ATIB96, ATIIA13, ATSH8113F1, ATWM8113F13E",
+                singleLine = false,
+                maxLines = 3
             )
             val parsedPreview = remember(initDraft) {
                 VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(initDraft)

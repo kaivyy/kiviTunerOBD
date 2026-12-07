@@ -8,6 +8,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcSystem
 import com.kaivylabs.kivitunerobd.diagnostic.freeze_frame.FreezeFrameSnapshot
 import com.kaivylabs.kivitunerobd.diagnostic.pid.DecodedPidReading
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitKind
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.IgnitionType
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.MonitorState
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessMonitorItem
@@ -105,5 +106,38 @@ class DiagnosticReportFormatterTest {
             generatedAtMs = 1_700_000_000_000L
         )
         assertFalse(realReport.contains("SIMULATED SESSION"))
+        assertTrue(realReport.contains("Stored (Mode 03)"))
+
+        val udsReport = DiagnosticReportFormatter.format(
+            vehicle = vehicle,
+            protocolName = "ISO 14229 UDS",
+            isSimulated = false,
+            dtcResult = dtcScan,
+            readiness = null,
+            freezeFrame = null,
+            vehicleInfo = null,
+            mode06 = null,
+            mode05 = null,
+            unitPreferences = UnitPreferences(),
+            generatedAtMs = 1_700_000_000_000L,
+            vehicleProfile = VehicleProtocolProfile.UDS_EV_ZEVON_UDS
+        )
+        assertTrue(udsReport.contains("Confirmed / Active (UDS 0x19)"))
+
+        val j1939Report = DiagnosticReportFormatter.format(
+            vehicle = vehicle,
+            protocolName = "SAE J1939",
+            isSimulated = false,
+            dtcResult = dtcScan,
+            readiness = null,
+            freezeFrame = null,
+            vehicleInfo = null,
+            mode06 = null,
+            mode05 = null,
+            unitPreferences = UnitPreferences(),
+            generatedAtMs = 1_700_000_000_000L,
+            vehicleProfile = VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY
+        )
+        assertTrue(j1939Report.contains("Active (J1939 DM1)"))
     }
 }

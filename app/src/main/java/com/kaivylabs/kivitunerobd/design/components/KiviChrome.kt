@@ -19,15 +19,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -58,6 +60,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -98,86 +102,95 @@ fun KiviTopHeader(
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.background.copy(alpha = 0.94f))
-            .statusBarsPadding()
-            .height(headerHeight)
-            .padding(horizontal = if (isExpanded) 24.dp else 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .stableStatusBarsPadding()
+        )
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(headerHeight)
+                .padding(horizontal = if (isExpanded) 24.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(KiviShapes.Small)
-                    .background(Color(0xFF0A0D12))
-                    .border(1.dp, Color(0xFF243044), KiviShapes.Small),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    imageVector = KiviIcons.BrandK,
-                    contentDescription = null,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-
-            Text(
-                text = "kiviTunerOBD",
-                style = KiviTypography.brandTitle,
-                color = colors.textPrimary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            ConnectionBadge(
-                connectionState = connectionState,
-                isSimulated = isSimulated
-            )
-        }
-
-        if (isExpanded) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = KiviIcons.CarFront,
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(KiviShapes.Small)
+                        .background(Color(0xFF0A0D12))
+                        .border(1.dp, Color(0xFF243044), KiviShapes.Small),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        imageVector = KiviIcons.BrandK,
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+
                 Text(
-                    text = activeVehicleLabel ?: kiviText("No vehicle selected", "Belum ada kendaraan"),
-                    style = KiviTypography.body,
-                    color = colors.textSecondary,
+                    text = "kiviTunerOBD",
+                    style = KiviTypography.brandTitle,
+                    color = colors.textPrimary,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = timeText,
-                    style = KiviTypography.telemetryCompact,
-                    color = colors.textSecondary
+
+                ConnectionBadge(
+                    connectionState = connectionState,
+                    isSimulated = isSimulated
                 )
             }
-        } else {
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = KiviIcons.Settings,
-                    contentDescription = kiviText("Open settings", "Buka pengaturan"),
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
+
+            if (isExpanded) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = KiviIcons.CarFront,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = activeVehicleLabel ?: kiviText("No vehicle selected", "Belum ada kendaraan"),
+                        style = KiviTypography.body,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = timeText,
+                        style = KiviTypography.telemetryCompact,
+                        color = colors.textSecondary
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = KiviIcons.Settings,
+                        contentDescription = kiviText("Open settings", "Buka pengaturan"),
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -335,7 +348,7 @@ fun KiviBottomNavigation(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .stableNavigationBarsPadding()
                 .padding(start = horizontalMargin, end = horizontalMargin, top = 34.dp, bottom = bottomMargin)
         ) {
             BoxWithConstraints(
@@ -526,7 +539,7 @@ fun KiviSubpageScaffold(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
     ) {
         Row(
             modifier = Modifier
@@ -586,11 +599,50 @@ fun KiviSubpageScaffold(
             content()
             Spacer(
                 modifier = Modifier
-                    .navigationBarsPadding()
+                    .stableNavigationBarsPadding()
                     .height(82.dp)
             )
         }
     }
+}
+
+private class InsetLatch(var px: Int)
+
+/**
+ * Latches the positive status bar + cutout top inset per screen orientation so transient zero-insets
+ * from system chooser/share overlays never collapse or shift top chrome upward.
+ */
+@Composable
+fun Modifier.stableStatusBarsPadding(): Modifier {
+    val density = LocalDensity.current
+    val orientation = LocalConfiguration.current.orientation
+    val liveTopPx = maxOf(
+        WindowInsets.statusBars.getTop(density),
+        WindowInsets.displayCutout.getTop(density)
+    )
+    val latch = remember(orientation) { InsetLatch(liveTopPx) }
+    if (liveTopPx > 0) {
+        latch.px = liveTopPx
+    }
+    val topDp = with(density) { latch.px.coerceAtLeast(liveTopPx).toDp() }
+    return padding(top = topDp)
+}
+
+/**
+ * Latches the positive bottom navigation bar inset per orientation to avoid vertical jitter when
+ * system share sheets temporarily alter window insets.
+ */
+@Composable
+fun Modifier.stableNavigationBarsPadding(): Modifier {
+    val density = LocalDensity.current
+    val orientation = LocalConfiguration.current.orientation
+    val liveBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val latch = remember(orientation) { InsetLatch(liveBottomPx) }
+    if (liveBottomPx > 0) {
+        latch.px = liveBottomPx
+    }
+    val bottomDp = with(density) { latch.px.coerceAtLeast(liveBottomPx).toDp() }
+    return padding(bottom = bottomDp)
 }
 
 private fun iconForDestination(destination: AppDestination): ImageVector = when (destination) {

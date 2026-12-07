@@ -6,6 +6,8 @@ import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcRecord
 import com.kaivylabs.kivitunerobd.diagnostic.freeze_frame.FreezeFrameSnapshot
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitConverter
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolGroup
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.IgnitionType
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.MonitorState
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessReport
@@ -27,7 +29,8 @@ object DiagnosticReportFormatter {
         mode06: Mode06Result?,
         mode05: Mode05Result?,
         unitPreferences: UnitPreferences,
-        generatedAtMs: Long
+        generatedAtMs: Long,
+        vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO
     ): String {
         val sb = StringBuilder()
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(generatedAtMs))
@@ -70,9 +73,22 @@ object DiagnosticReportFormatter {
                 null -> "Unknown"
             }
             sb.appendLine("- Check Engine Light (MIL): $milLabel")
-            appendDtcGroup(sb, "Stored (Mode 03)", dtcResult.stored)
-            appendDtcGroup(sb, "Pending (Mode 07)", dtcResult.pending)
-            appendDtcGroup(sb, "Permanent (Mode 0A)", dtcResult.permanent)
+            val (storedLabel, pendingLabel, permLabel) = when {
+                vehicleProfile == VehicleProtocolProfile.UDS_EV_ZEVON_UDS ||
+                    vehicleProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS ->
+                    Triple("Confirmed / Active (UDS 0x19)", "Pending (UDS 0x19)", "Permanent")
+                vehicleProfile == VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY ->
+                    Triple("Active (J1939 DM1)", "Previously Active (J1939 DM2)", "Permanent")
+                vehicleProfile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER ->
+                    Triple("Malfunction Flags (GM ALDL)", "Pending", "Permanent")
+                vehicleProfile.group == ProtocolGroup.JOBD_JAPAN ->
+                    Triple("Stored (JOBD 03/13/18)", "Pending (Mode 07)", "Permanent (Mode 0A)")
+                else ->
+                    Triple("Stored (Mode 03)", "Pending (Mode 07)", "Permanent (Mode 0A)")
+            }
+            appendDtcGroup(sb, storedLabel, dtcResult.stored)
+            appendDtcGroup(sb, pendingLabel, dtcResult.pending)
+            appendDtcGroup(sb, permLabel, dtcResult.permanent)
             sb.appendLine()
         }
 
