@@ -3,6 +3,7 @@ package com.kaivylabs.kivitunerobd.features.vehicle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +49,7 @@ import com.kaivylabs.kivitunerobd.design.i18n.localizedText
 import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 
 @Composable
 fun VehicleScreen(
@@ -270,6 +273,19 @@ private fun VehicleProfileCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        if (!profile.protocolProfileId.isNullOrBlank()) {
+            val lang = LocalAppLanguage.current
+            Text(
+                text = kiviText(
+                    "Protocol: ${VehicleProtocolProfile.fromId(profile.protocolProfileId).localizedTitle(lang)}",
+                    "Protokol: ${VehicleProtocolProfile.fromId(profile.protocolProfileId).localizedTitle(lang)}"
+                ),
+                style = KiviTypography.caption,
+                color = colors.accentHighlight,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
@@ -320,7 +336,7 @@ private fun IdentityRow(label: String, value: String) {
 fun VehicleEditorScreen(
     initial: VehicleProfile?,
     onBack: () -> Unit,
-    onSave: (String, String, Int?, String, String?) -> Unit,
+    onSave: (String, String, Int?, String, String?, String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = KiviTheme.colors
@@ -330,6 +346,9 @@ fun VehicleEditorScreen(
     var yearText by remember(initial) { mutableStateOf(initial?.modelYear?.toString().orEmpty()) }
     var engineInfo by remember(initial) { mutableStateOf(initial?.engineInfo.orEmpty()) }
     var vinText by remember(initial) { mutableStateOf(initial?.vin.orEmpty()) }
+    var selectedProfileId by remember(initial) {
+        mutableStateOf(initial?.protocolProfileId ?: VehicleProtocolProfile.OBD2_AUTO.id)
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -394,6 +413,39 @@ fun VehicleEditorScreen(
             shape = KiviShapes.Small,
             modifier = Modifier.fillMaxWidth()
         )
+        Text(
+            text = kiviText("Default Diagnostic Protocol", "Protokol Diagnostik Bawaan"),
+            style = KiviTypography.cardTitle,
+            color = colors.textPrimary
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            VehicleProtocolProfile.entries.forEach { prof ->
+                val active = selectedProfileId == prof.id
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .background(if (active) colors.activeCapsule else colors.surface)
+                        .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
+                        .clickable(role = Role.RadioButton) { selectedProfileId = prof.id }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = prof.localizedTitle(language),
+                        style = KiviTypography.caption,
+                        color = if (active) colors.accentHighlight else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
         validationError?.let { err ->
             Text(err, style = KiviTypography.caption, color = colors.danger)
         }
@@ -442,7 +494,8 @@ fun VehicleEditorScreen(
                                 trimmedModel,
                                 parsedYear,
                                 engineInfo.trim(),
-                                normalizedVin.ifEmpty { null }
+                                normalizedVin.ifEmpty { null },
+                                selectedProfileId
                             )
                         }
                     }

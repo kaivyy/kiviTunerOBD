@@ -14,9 +14,11 @@ import com.kaivylabs.kivitunerobd.data.storage.RecordedDtcEntry
 import com.kaivylabs.kivitunerobd.data.storage.StorageStats
 import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcRecord
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCategory
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.features.settings.howToUseFeatures
 import com.kaivylabs.kivitunerobd.features.settings.howToUseSteps
 import com.kaivylabs.kivitunerobd.features.settings.howToUseTroubleshooting
+import com.kaivylabs.kivitunerobd.features.settings.howToUseVehicleGuides
 import com.kaivylabs.kivitunerobd.navigation.AppDestination
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -152,13 +154,34 @@ class KiviI18nAndGuideTest {
 
         val faqEn = howToUseTroubleshooting(AppLanguage.ENGLISH)
         val faqId = howToUseTroubleshooting(AppLanguage.INDONESIAN)
-        assertEquals(3, faqEn.size)
-        assertEquals(3, faqId.size)
+        assertEquals(4, faqEn.size)
+        assertEquals(4, faqId.size)
         faqEn.zip(faqId).forEach { (en, id) ->
             assertEquals(en.id, id.id)
             assertNotEquals(en.title, id.title)
             assertTrue(en.solution.isNotBlank() && id.solution.isNotBlank())
             assertFalse(en.solution.contains('\u2014') || id.solution.contains('\u2014'))
+        }
+
+        val guidesEn = howToUseVehicleGuides(AppLanguage.ENGLISH)
+        val guidesId = howToUseVehicleGuides(AppLanguage.INDONESIAN)
+        assertEquals(6, guidesEn.size)
+        assertEquals(6, guidesId.size)
+        guidesEn.zip(guidesId).forEach { (en, id) ->
+            assertEquals(en.id, id.id)
+            assertTrue(en.title.isNotBlank() && id.title.isNotBlank())
+            assertTrue(en.adapterRequired.isNotBlank() && id.adapterRequired.isNotBlank())
+            assertFalse(en.summary.contains('\u2014') || id.summary.contains('\u2014'))
+        }
+
+        VehicleProtocolProfile.entries.forEach { profile ->
+            for (lang in AppLanguage.entries) {
+                val title = profile.localizedTitle(lang)
+                val summary = profile.localizedSummary(lang)
+                assertTrue(title.isNotBlank())
+                assertTrue(summary.isNotBlank())
+                assertFalse(title.contains('\u2014') || summary.contains('\u2014'))
+            }
         }
 
         val featuresEn = howToUseFeatures(AppLanguage.ENGLISH)

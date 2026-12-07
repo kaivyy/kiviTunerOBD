@@ -1,8 +1,12 @@
 package com.kaivylabs.kivitunerobd.diagnostic.elm327
 
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
+import com.kaivylabs.kivitunerobd.diagnostic.obd.EcuMessage
 import com.kaivylabs.kivitunerobd.diagnostic.obd.IsoTpReassembler
 import com.kaivylabs.kivitunerobd.diagnostic.obd.SupportedPidDecoder
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.J1939Decoder
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.UdsAndZevEngine
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import kotlinx.coroutines.delay
 
 data class ElmInitConfig(
@@ -12,7 +16,9 @@ data class ElmInitConfig(
     val commandTimeoutMs: Long = 3_000L,
     val vehicleProbeTimeoutMs: Long = 12_000L,
     val skipAtz: Boolean = false,
-    val enableProtocolScanFallback: Boolean = false
+    val enableProtocolScanFallback: Boolean = false,
+    val vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    val customInitCommands: List<String> = emptyList()
 )
 
 data class InitStepRecord(
@@ -30,7 +36,8 @@ data class AdapterInitReport(
     val initialSupportedPids: Set<Int>,
     val respondingEcus: Set<String>,
     val voltageWarning: String?,
-    val steps: List<InitStepRecord>
+    val steps: List<InitStepRecord>,
+    val vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO
 )
 
 data class AdapterCapabilityReport(
@@ -91,9 +98,22 @@ class Elm327Initializer(
         runOptionalAt("ATCAF1", steps)
         runOptionalAt("ATAL", steps)
 
-        val protoCmd = "ATSP${config.preferredProtocol.code}"
+        val effectiveProtoCode = if (config.vehicleProfile != VehicleProtocolProfile.OBD2_AUTO &&
+            config.preferredProtocol == ObdProtocol.AUTO
+        ) {
+            config.vehicleProfile.defaultAtProtocolCode
+        } else {
+            config.preferredProtocol.code
+        }
+        val protoCmd = "ATSP$effectiveProtoCode"
         val protoErr = runCheckedAt(protoCmd, steps, requiredOk = false)
         if (protoErr != null) return protoErr
+
+        // Run optional JOBD/UDS/J1939/custom AT initialization sequence (non-fatal on limited clones).
+        val extraCommands = (config.vehicleProfile.defaultElmInitCommands() + config.customInitCommands).distinct()
+        for (extraCmd in extraCommands) {
+            runOptionalAt(extraCmd, steps)
+        }
 
         val firmwareId = runOptionalAt("ATI", steps)
         val deviceDesc = runOptionalAt("AT@1", steps)
@@ -107,6 +127,35 @@ class Elm327Initializer(
 
         onStateChange(ConnectionState.AdapterInitialized(adapterName, firmwareId))
 
+        return when (config.vehicleProfile) {
+            VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER ->
+                initializeDirectBridge(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, "ALDL_POLL", "GM ALDL 8192 baud", setOf(0x0C, 0x0D, 0x05))
+            VehicleProtocolProfile.RAW_KLINE_DIRECT ->
+                initializeDirectBridge(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, "KLINE_POLL", "Direct K-Line KWP2000", setOf(0x0C, 0x0D, 0x05))
+            VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY ->
+                initializeJ1939(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange)
+            VehicleProtocolProfile.UDS_EV_ZEVON_UDS, VehicleProtocolProfile.DOIP_ETHERNET_UDS ->
+                initializeUdsOrStandard(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange)
+            VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE,
+            VehicleProtocolProfile.JOBD_SUZUKI_KLINE,
+            VehicleProtocolProfile.JOBD_NISSAN_KLINE,
+            VehicleProtocolProfile.JOBD_HONDA_MITSUBISHI,
+            VehicleProtocolProfile.CUSTOM_ELM_INIT ->
+                initializeJobdOrStandard(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange)
+            VehicleProtocolProfile.OBD2_AUTO,
+            VehicleProtocolProfile.MOTORCYCLE_EURO5_CAN ->
+                initializeStandardMode01(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange)
+        }
+    }
+
+    private suspend fun initializeStandardMode01(
+        steps: MutableList<InitStepRecord>,
+        firmwareId: String?,
+        deviceDesc: String?,
+        batteryVoltage: Double?,
+        voltageWarning: String?,
+        onStateChange: (ConnectionState) -> Unit
+    ): ObdOutcome<AdapterInitReport> {
         // Wake vehicle ECU bus before querying ATDPN/ATDP so negotiated protocol is known.
         var probeOutcome = session.executeRaw("0100", timeoutMs = config.vehicleProbeTimeoutMs)
         var probeRaw = when (probeOutcome) {
@@ -173,24 +222,199 @@ class Elm327Initializer(
         )
         val ecus = messages.map { it.ecuAddress }.toSet()
 
-        onStateChange(
-            ConnectionState.SessionReady(
-                protocolName = atdpRaw ?: protocol.displayName,
-                ecuCount = ecus.size
-            )
+        return finishReady(
+            firmwareId = firmwareId,
+            deviceDesc = deviceDesc,
+            batteryVoltage = batteryVoltage,
+            protocol = protocol,
+            protocolDescription = atdpRaw?.removePrefix("AUTO, ")?.trim(),
+            supportedPids = supportedBlock.supportedPids,
+            ecus = ecus,
+            voltageWarning = voltageWarning,
+            steps = steps,
+            onStateChange = onStateChange
         )
+    }
 
+    private suspend fun initializeJobdOrStandard(
+        steps: MutableList<InitStepRecord>,
+        firmwareId: String?,
+        deviceDesc: String?,
+        batteryVoltage: Double?,
+        voltageWarning: String?,
+        onStateChange: (ConnectionState) -> Unit
+    ): ObdOutcome<AdapterInitReport> {
+        val stdAttempt = initializeStandardMode01(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange)
+        if (stdAttempt is ObdOutcome.Success) return stdAttempt
+        if (stdAttempt is ObdOutcome.TransportFailure || stdAttempt is ObdOutcome.Timeout) return stdAttempt
+
+        // Fallback to JOBD Mode 21 (2101) wake-up for K-Line ECUs that reject standard 0100.
+        val probe21 = session.executeRaw("2101", timeoutMs = config.vehicleProbeTimeoutMs)
+        val raw21 = when (probe21) {
+            is ObdOutcome.Success -> probe21.value
+            is ObdOutcome.TransportFailure, is ObdOutcome.Timeout -> return probe21
+            else -> return stdAttempt
+        }
+        val lines21 = ElmResponseNormalizer.normalizeLines(raw21, "2101")
+        val err21 = ElmResponseNormalizer.classifyAdapterError(lines21, raw21)
+        if (err21 != null && config.vehicleProfile == VehicleProtocolProfile.JOBD_NISSAN_KLINE) {
+            val atbdRaw = runOptionalAt("ATBD", steps)
+            if (atbdRaw != null && atbdRaw.contains("61")) {
+                return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, setOf("NISSAN-KL"), ObdProtocol.ISO_14230_4_KWP_FAST)
+            }
+            return stdAttempt
+        }
+        if (err21 != null || lines21.isEmpty()) return stdAttempt
+        val msgs = IsoTpReassembler.parseAndReassemble(lines21, ProtocolFamily.LEGACY)
+        val ecus = msgs.map { it.ecuAddress }.ifEmpty { listOf("JOBD-ECU") }.toSet()
+        return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, ecus, ObdProtocol.ISO_14230_4_KWP_5BAUD)
+    }
+
+    private suspend fun initializeUdsOrStandard(
+        steps: MutableList<InitStepRecord>,
+        firmwareId: String?,
+        deviceDesc: String?,
+        batteryVoltage: Double?,
+        voltageWarning: String?,
+        onStateChange: (ConnectionState) -> Unit
+    ): ObdOutcome<AdapterInitReport> {
+        runOptionalAt(UdsAndZevEngine.EXTENDED_SESSION_CMD, steps)
+        for (probeCmd in listOf("22F45B", "22F190", "22F40C", "0100")) {
+            val res = session.executeRaw(probeCmd, timeoutMs = config.vehicleProbeTimeoutMs)
+            when (res) {
+                is ObdOutcome.TransportFailure, is ObdOutcome.Timeout -> return res
+                is ObdOutcome.Success -> {
+                    val lines = ElmResponseNormalizer.normalizeLines(res.value, probeCmd)
+                    if (ElmResponseNormalizer.classifyAdapterError(lines, res.value) == null && lines.isNotEmpty()) {
+                        val msgs = IsoTpReassembler.parseAndReassemble(lines, ProtocolFamily.CAN_11BIT)
+                        val ecus = msgs.map { it.ecuAddress }.ifEmpty { listOf("7E8") }.toSet()
+                        return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, ecus, ObdProtocol.ISO_15765_4_CAN_11BIT_500K)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return ObdOutcome.NoData("Vehicle ECU did not reply to UDS (0x22) or OBD-II (0100).\n${buildUnreachableHint(batteryVoltage)}")
+    }
+
+    private suspend fun initializeJ1939(
+        steps: MutableList<InitStepRecord>,
+        firmwareId: String?,
+        deviceDesc: String?,
+        batteryVoltage: Double?,
+        voltageWarning: String?,
+        onStateChange: (ConnectionState) -> Unit
+    ): ObdOutcome<AdapterInitReport> {
+        val probeCmd = J1939Decoder.requestPgnCommand(J1939Decoder.PGN_EEC1)
+        val res = session.executeRaw(probeCmd, timeoutMs = config.vehicleProbeTimeoutMs)
+        val raw = when (res) {
+            is ObdOutcome.Success -> res.value
+            is ObdOutcome.TransportFailure, is ObdOutcome.Timeout -> return res
+            else -> return ObdOutcome.VehicleUnreachable(res.toString())
+        }
+        val lines = ElmResponseNormalizer.normalizeLines(raw, probeCmd)
+        val err = ElmResponseNormalizer.classifyAdapterError(lines, raw)
+        if (err != null || lines.isEmpty()) {
+            return ObdOutcome.NoData("$raw\n${buildUnreachableHint(batteryVoltage)}")
+        }
+        val decoded = J1939Decoder.decodeLines(lines, System.currentTimeMillis())
+        val ecus = decoded.readings.map { it.ecuAddress }.ifEmpty { listOf("J1939-00") }.toSet()
+        return finishExtendedReady(steps, firmwareId, deviceDesc, batteryVoltage, voltageWarning, onStateChange, ecus, ObdProtocol.SAE_J1939_CAN)
+    }
+
+    private suspend fun initializeDirectBridge(
+        steps: MutableList<InitStepRecord>,
+        firmwareId: String?,
+        deviceDesc: String?,
+        batteryVoltage: Double?,
+        voltageWarning: String?,
+        onStateChange: (ConnectionState) -> Unit,
+        probeCmd: String,
+        fallbackLabel: String,
+        defaultPids: Set<Int>
+    ): ObdOutcome<AdapterInitReport> {
+        val res = session.executeRaw(probeCmd, timeoutMs = config.vehicleProbeTimeoutMs)
+        val raw = when (res) {
+            is ObdOutcome.Success -> res.value
+            is ObdOutcome.TransportFailure, is ObdOutcome.Timeout -> return res
+            else -> return ObdOutcome.VehicleUnreachable(res.toString())
+        }
+        val lines = ElmResponseNormalizer.normalizeLines(raw, probeCmd)
+        val err = ElmResponseNormalizer.classifyAdapterError(lines, raw)
+        if (err != null || lines.isEmpty()) {
+            return ObdOutcome.NoData("$raw\nEnsure direct FTDI cable is attached to the vehicle diagnostic pin with ignition ON.")
+        }
+        val atdpRaw = runOptionalAt("ATDP", steps) ?: fallbackLabel
+        onStateChange(ConnectionState.VehicleBusDetected(atdpRaw))
+        return finishReady(
+            firmwareId = firmwareId,
+            deviceDesc = deviceDesc,
+            batteryVoltage = batteryVoltage,
+            protocol = ObdProtocol.AUTO,
+            protocolDescription = atdpRaw,
+            supportedPids = defaultPids,
+            ecus = setOf("DIRECT-ECU"),
+            voltageWarning = voltageWarning,
+            steps = steps,
+            onStateChange = onStateChange
+        )
+    }
+
+    private suspend fun finishExtendedReady(
+        steps: MutableList<InitStepRecord>,
+        firmwareId: String?,
+        deviceDesc: String?,
+        batteryVoltage: Double?,
+        voltageWarning: String?,
+        onStateChange: (ConnectionState) -> Unit,
+        ecus: Set<String>,
+        fallbackProtocol: ObdProtocol
+    ): ObdOutcome<AdapterInitReport> {
+        val atdpnRaw = runOptionalAt("ATDPN", steps).orEmpty()
+        val atdpRaw = runOptionalAt("ATDP", steps)
+        val proto = if (atdpnRaw.isNotBlank()) ObdProtocol.fromAtdpn(atdpnRaw) else fallbackProtocol
+        val desc = atdpRaw?.removePrefix("AUTO, ")?.trim() ?: config.vehicleProfile.localizedTitle(com.kaivylabs.kivitunerobd.core.model.AppLanguage.ENGLISH)
+        onStateChange(ConnectionState.VehicleBusDetected(desc))
+        return finishReady(
+            firmwareId = firmwareId,
+            deviceDesc = deviceDesc,
+            batteryVoltage = batteryVoltage,
+            protocol = proto,
+            protocolDescription = desc,
+            supportedPids = emptySet(),
+            ecus = ecus,
+            voltageWarning = voltageWarning,
+            steps = steps,
+            onStateChange = onStateChange
+        )
+    }
+
+    private fun finishReady(
+        firmwareId: String?,
+        deviceDesc: String?,
+        batteryVoltage: Double?,
+        protocol: ObdProtocol,
+        protocolDescription: String?,
+        supportedPids: Set<Int>,
+        ecus: Set<String>,
+        voltageWarning: String?,
+        steps: MutableList<InitStepRecord>,
+        onStateChange: (ConnectionState) -> Unit
+    ): ObdOutcome<AdapterInitReport> {
+        val label = protocolDescription ?: protocol.displayName
+        onStateChange(ConnectionState.SessionReady(protocolName = label, ecuCount = ecus.size))
         return ObdOutcome.Success(
             AdapterInitReport(
                 firmwareId = firmwareId,
                 deviceDescription = deviceDesc,
                 batteryVoltage = batteryVoltage,
                 protocol = protocol,
-                protocolDescription = atdpRaw?.removePrefix("AUTO, ")?.trim(),
-                initialSupportedPids = supportedBlock.supportedPids,
+                protocolDescription = protocolDescription,
+                initialSupportedPids = supportedPids,
                 respondingEcus = ecus,
                 voltageWarning = voltageWarning,
-                steps = steps
+                steps = steps,
+                vehicleProfile = config.vehicleProfile
             )
         )
     }

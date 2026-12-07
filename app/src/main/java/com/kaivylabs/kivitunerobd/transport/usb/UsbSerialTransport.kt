@@ -41,7 +41,8 @@ class UsbSerialTransport(
     private val deviceId: Int,
     private val deviceName: String,
     private val chipFamily: UsbChipFamily,
-    private val preferredBaud: Int? = null
+    private val preferredBaud: Int? = null,
+    private val skipAtiAutoBaud: Boolean = false
 ) : ObdTransport {
 
     private val _incomingBytes = Channel<ByteArray>(Channel.UNLIMITED)
@@ -100,14 +101,20 @@ class UsbSerialTransport(
             writeEndpoint = endpoints.writeEndpoint
 
             initializeChipControl(conn, chipFamily)
-            val resolvedBaud = UsbAutoBaudProber.probeBaud(
-                preferredBaud = preferredBaud,
-                configureBaud = { baud -> configureBaudRate(conn, chipFamily, baud) },
-                exchangeAti = { probeAtiOnce(conn, endpoints.readEndpoint, endpoints.writeEndpoint) }
-            ) ?: run {
-                val fallbackBaud = 38_400
-                configureBaudRate(conn, chipFamily, fallbackBaud)
-                fallbackBaud
+            val resolvedBaud = if (skipAtiAutoBaud) {
+                val targetBaud = preferredBaud ?: 8192
+                configureBaudRate(conn, chipFamily, targetBaud)
+                targetBaud
+            } else {
+                UsbAutoBaudProber.probeBaud(
+                    preferredBaud = preferredBaud,
+                    configureBaud = { baud -> configureBaudRate(conn, chipFamily, baud) },
+                    exchangeAti = { probeAtiOnce(conn, endpoints.readEndpoint, endpoints.writeEndpoint) }
+                ) ?: run {
+                    val fallbackBaud = 38_400
+                    configureBaudRate(conn, chipFamily, fallbackBaud)
+                    fallbackBaud
+                }
             }
             if (resolvedBaud <= 0) {
                 throw IOException("Invalid USB baud rate selected.")
@@ -138,6 +145,33 @@ class UsbSerialTransport(
                     }
                     offset += written
                 }
+            }
+        }
+    }
+
+    suspend fun configureBaud(baudRate: Int) {
+        val conn = connection ?: return
+        withContext(Dispatchers.IO) {
+            configureBaudRate(conn, chipFamily, baudRate)
+        }
+    }
+
+    /** Controls UART TX break line for 25ms KWP2000 Fast-Init or 5-baud K-Line wakeups. */
+    suspend fun setBreak(enabled: Boolean) {
+        val conn = connection ?: return
+        withContext(Dispatchers.IO) {
+            when (chipFamily) {
+                UsbChipFamily.FTDI -> {
+                    val value = if (enabled) 0x4008 else 0x0008
+                    conn.controlTransfer(REQ_OUT_VENDOR, 0x04, value, 0, null, 0, CTRL_TIMEOUT_MS)
+                }
+                UsbChipFamily.CP210X -> {
+                    conn.controlTransfer(REQ_OUT_VENDOR_IFC, 0x05, if (enabled) 1 else 0, 0, null, 0, CTRL_TIMEOUT_MS)
+                }
+                UsbChipFamily.CDC_ACM, UsbChipFamily.PL2303 -> {
+                    conn.controlTransfer(REQ_OUT_CLASS_IFC, 0x23, if (enabled) 0xFFFF else 0x0000, 0, null, 0, CTRL_TIMEOUT_MS)
+                }
+                UsbChipFamily.CH34X -> Unit
             }
         }
     }

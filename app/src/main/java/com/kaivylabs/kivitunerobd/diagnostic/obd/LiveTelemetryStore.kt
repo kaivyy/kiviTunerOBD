@@ -53,7 +53,8 @@ data class LiveTelemetrySnapshot(
         }
         val reading = latestReadings[pid]
             ?: return TelemetryValue.Unavailable("Awaiting sample")
-        val (converted, unitLabel) = UnitConverter.convert(reading.value, def.unitKind, unitPreferences)
+        val (converted, rawUnitLabel) = UnitConverter.convert(reading.value, def.unitKind, unitPreferences)
+        val unitLabel = def.customUnitLabel ?: rawUnitLabel
         val ageMs = (nowMs - reading.timestampMs).coerceAtLeast(0L)
         val maxAge = PriorityPollScheduler.tierFor(pid).maxAgeMs
         return if (ageMs > maxAge) {
@@ -80,7 +81,8 @@ data class LiveTelemetrySnapshot(
     fun statsFor(pid: Int, unitPreferences: UnitPreferences): ConvertedPidStats? {
         val raw = statsByPid[pid] ?: return null
         val def = PidCatalog.find(pid) ?: return null
-        val (minC, unit) = UnitConverter.convert(raw.min, def.unitKind, unitPreferences)
+        val (minC, rawUnit) = UnitConverter.convert(raw.min, def.unitKind, unitPreferences)
+        val unit = def.customUnitLabel ?: rawUnit
         val (maxC, _) = UnitConverter.convert(raw.max, def.unitKind, unitPreferences)
         val (avgC, _) = UnitConverter.convert(raw.average, def.unitKind, unitPreferences)
         return ConvertedPidStats(

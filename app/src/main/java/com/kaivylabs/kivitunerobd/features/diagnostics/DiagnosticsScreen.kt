@@ -54,6 +54,7 @@ import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.obd.DiagnosticReportFormatter
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.navigation.WindowWidthTier
 
 private data class DiagnosticCardSpec(
@@ -72,6 +73,7 @@ fun DiagnosticsScreen(
     savedSessionCount: Int,
     isSimulated: Boolean,
     activeVehicle: VehicleProfile?,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
     unitPreferences: UnitPreferences,
     widthTier: WindowWidthTier,
     onOpenDtcScan: () -> Unit,
@@ -91,7 +93,15 @@ fun DiagnosticsScreen(
 
     var showClearConfirmation by remember { mutableStateOf(false) }
 
-    val cards = remember(language) {
+    val dtcModeBadge = activeProfile.dtcModeLabel()
+    val clearModeLabel = when (activeProfile) {
+        VehicleProtocolProfile.UDS_EV_ZEVON_UDS, VehicleProtocolProfile.DOIP_ETHERNET_UDS -> "UDS 0x14"
+        VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY -> "J1939 DM11"
+        VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER -> "ALDL Clear"
+        else -> "Mode 04"
+    }
+
+    val cards = remember(language, activeProfile) {
         listOf(
             DiagnosticCardSpec(
                 id = "read_dtc",
@@ -101,7 +111,7 @@ fun DiagnosticsScreen(
                     "Read stored, pending, and permanent trouble codes across responding ECUs",
                     "Baca kode kerusakan tersimpan, tertunda, dan permanen di semua ECU"
                 ),
-                modeLabel = "Mode 03 / 07 / 0A",
+                modeLabel = dtcModeBadge,
                 icon = KiviIcons.Search
             ),
             DiagnosticCardSpec(
@@ -112,7 +122,7 @@ fun DiagnosticsScreen(
                     "Erase stored and pending trouble codes and reset the MIL",
                     "Hapus kode kerusakan tersimpan dan tertunda serta matikan lampu MIL"
                 ),
-                modeLabel = "Mode 04",
+                modeLabel = clearModeLabel,
                 icon = KiviIcons.Trash,
                 isDestructive = true
             ),
@@ -372,8 +382,8 @@ fun DiagnosticsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         kiviText(
-                            "Sending Mode 04 erases stored and pending DTCs, clears Freeze Frame data, and resets emission readiness monitors until complete drive cycles run again.",
-                            "Mengirim Mode 04 menghapus DTC tersimpan dan tertunda, membersihkan Freeze Frame, serta mereset monitor kesiapan emisi hingga siklus berkendara selesai."
+                            "Sending $clearModeLabel (${activeProfile.localizedTitle(language)}) erases stored and pending DTCs and clears fault memory.",
+                            "Mengirim $clearModeLabel (${activeProfile.localizedTitle(language)}) akan menghapus DTC tersimpan dan tertunda pada memori ECU."
                         ),
                         style = KiviTypography.body
                     )

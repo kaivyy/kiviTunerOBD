@@ -17,6 +17,11 @@ enum class SimulatorProfile {
     CAN11_DUAL_ECU,
     CAN29_SINGLE_ECU,
     LEGACY_ISO9141,
+    JOBD_TOYOTA_KLINE,
+    UDS_EV_BMS,
+    GM_ALDL_OPEL_BLAZER,
+    J1939_HEAVY_DUTY,
+    DOIP_MODERN_UDS,
     NO_DATA,
     BUS_INIT_ERROR,
     SEARCHING_PREFIX,
@@ -198,6 +203,11 @@ class SimulatedElmTransport(
             }
             cmd.startsWith("ATAT") -> "OK"
             cmd == "ATCAF0" || cmd == "ATCAF1" || cmd == "ATAL" || cmd == "ATPC" -> "OK"
+            cmd == "ATBI" || cmd.startsWith("ATKW") || cmd.startsWith("ATSW") ||
+                cmd.startsWith("ATIB") || cmd.startsWith("ATIIA") || cmd.startsWith("ATSH") ||
+                cmd.startsWith("ATWM") || cmd.startsWith("ATST") || cmd.startsWith("ATCRA") ||
+                cmd == "ATALDL8192" || cmd == "ATKLINE10400" || cmd == "ATDOIP" -> "OK"
+            cmd == "ATBD" -> "61 01 44 82 0B B8 3C 22 20 8E"
             (cmd.startsWith("ATSP") || cmd.startsWith("ATTP")) && cmd.length == 5 -> {
                 selectedProtocol = cmd[4]
                 "OK"
@@ -212,11 +222,19 @@ class SimulatedElmTransport(
             cmd == "ATDPN" -> when (profile) {
                 SimulatorProfile.CAN29_SINGLE_ECU -> "A7"
                 SimulatorProfile.LEGACY_ISO9141 -> "A3"
+                SimulatorProfile.JOBD_TOYOTA_KLINE -> "A4"
+                SimulatorProfile.J1939_HEAVY_DUTY -> "AA"
+                SimulatorProfile.GM_ALDL_OPEL_BLAZER -> "0"
                 else -> "A6"
             }
             cmd == "ATDP" -> when (profile) {
                 SimulatorProfile.CAN29_SINGLE_ECU -> "AUTO, ISO 15765-4 (CAN 29/500)"
                 SimulatorProfile.LEGACY_ISO9141 -> "AUTO, ISO 9141-2"
+                SimulatorProfile.JOBD_TOYOTA_KLINE -> "ISO 14230-4 (KWP2000 JOBD 9600)"
+                SimulatorProfile.UDS_EV_BMS -> "ISO 15765-4 (UDS / ZEVonUDS CAN)"
+                SimulatorProfile.GM_ALDL_OPEL_BLAZER -> "GM ALDL 8192 baud (Opel Blazer)"
+                SimulatorProfile.J1939_HEAVY_DUTY -> "SAE J1939 CAN (29-bit, 250k)"
+                SimulatorProfile.DOIP_MODERN_UDS -> "DoIP ISO 13400-2 (Ethernet UDS)"
                 else -> "AUTO, ISO 15765-4 (CAN 11/500)"
             }
             cmd == "ATQQ" -> if (profile == SimulatorProfile.CLONE_FAKE_OK) "OK" else "?"
@@ -239,6 +257,11 @@ class SimulatedElmTransport(
         val body = when (profile) {
             SimulatorProfile.CAN29_SINGLE_ECU -> can29Reply(cmd)
             SimulatorProfile.LEGACY_ISO9141 -> legacyIso9141Reply(cmd)
+            SimulatorProfile.JOBD_TOYOTA_KLINE -> jobdToyotaReply(cmd)
+            SimulatorProfile.UDS_EV_BMS -> udsEvReply(cmd)
+            SimulatorProfile.GM_ALDL_OPEL_BLAZER -> gmAldlReply(cmd)
+            SimulatorProfile.J1939_HEAVY_DUTY -> j1939Reply(cmd)
+            SimulatorProfile.DOIP_MODERN_UDS -> doipUdsReply(cmd)
             else -> can11DualEcuReply(cmd)
         }
         return "$prefix$body"
@@ -334,6 +357,204 @@ class SimulatedElmTransport(
         val bytes = hexBody.split(' ').map { it.toInt(16) }
         val checksum = bytes.sum() and 0xFF
         return "$hexBody ${checksum.toString(16).uppercase().padStart(2, '0')}"
+    }
+
+    private fun jobdToyotaReply(cmd: String): String {
+        val d = if (dynamicTelemetry) sampleDynamicSnapshot() else DynamicDriveState(
+            rpm = 820.0, speedKmh = 0.0, ectC = 86.0, iatC = 32.0, oilTempC = 88.0,
+            mapKpa = 31.0, mafGs = 2.9, tpsPercent = 12.0, loadPercent = 25.0,
+            stftPercent = -1.5, ltftPercent = 2.4, timingDeg = 12.0, voltage = 14.1
+        )
+        return when (cmd) {
+            // Real older JOBD ECUs reject standard 0100 and speak Mode 21xx + Mode 13.
+            "0100" -> "NO DATA"
+            "2101" -> {
+                val loadB = (d.loadPercent * 255.0 / 100.0).roundToInt().coerceIn(0, 255)
+                val ectB = (d.ectC + 40.0).roundToInt().coerceIn(0, 255)
+                val rpmRaw = (d.rpm * 4.0).roundToInt().coerceIn(0, 65_535)
+                val spdB = d.speedKmh.roundToInt().coerceIn(0, 255)
+                val mapB = d.mapKpa.roundToInt().coerceIn(0, 255)
+                val tpsB = (d.tpsPercent * 255.0 / 100.0).roundToInt().coerceIn(0, 255)
+                val voltB = (d.voltage * 10.0).roundToInt().coerceIn(0, 255)
+                legacyFrame(
+                    "8A F1 13 61 01 ${hex2(loadB)} ${hex2(ectB)} ${hex2(rpmRaw ushr 8)} ${hex2(rpmRaw)} " +
+                        "${hex2(spdB)} ${hex2(mapB)} ${hex2(tpsB)} ${hex2(voltB)}"
+                )
+            }
+            "2103" -> {
+                val iatB = (d.iatC + 40.0).roundToInt().coerceIn(0, 255)
+                val timB = ((d.timingDeg + 64.0) * 2.0).roundToInt().coerceIn(0, 255)
+                val stftB = (d.stftPercent * 128.0 / 100.0 + 128.0).roundToInt().coerceIn(0, 255)
+                legacyFrame("85 F1 13 61 03 ${hex2(iatB)} ${hex2(timB)} ${hex2(stftB)}")
+            }
+            "2104" -> {
+                val ltftB = (d.ltftPercent * 128.0 / 100.0 + 128.0).roundToInt().coerceIn(0, 255)
+                val mafRaw = (d.mafGs * 100.0).roundToInt().coerceIn(0, 65_535)
+                legacyFrame("85 F1 13 61 04 ${hex2(ltftB)} ${hex2(mafRaw ushr 8)} ${hex2(mafRaw)}")
+            }
+            "13" -> if (storedDtcCleared) {
+                legacyFrame("83 F1 13 53 00 00")
+            } else {
+                legacyFrame("85 F1 13 53 01 15 03 00")
+            }
+            "04", "14" -> {
+                storedDtcCleared = true
+                legacyFrame("81 F1 13 54")
+            }
+            else -> "NO DATA"
+        }
+    }
+
+    private fun udsEvReply(cmd: String): String {
+        val elapsedSec = if (dynamicTelemetry) ((clockMs() - openedAtMs).coerceAtLeast(0L) % 28_000L) / 1000.0 else 0.0
+        val wave = sin(elapsedSec * 2.0 * PI / 28.0)
+        val socPct = (76.0 - (elapsedSec * 0.08)).coerceIn(20.0, 99.0)
+        val packVolts = 358.0 + wave * 6.5
+        val packAmps = 22.0 + wave * 65.0 // positive discharge, negative regen
+        val speedKmh = if (dynamicTelemetry) sampleDynamicSnapshot().speedKmh else 0.0
+
+        return when (cmd) {
+            "0100" -> "NO DATA"
+            "1001" -> "7E8 02 50 01"
+            "1003" -> "7E8 02 50 03"
+            "3E80" -> "7E8 02 7E 00"
+            "22F45B" -> "7E8 04 62 F4 5B ${hex2((socPct * 255.0 / 100.0).roundToInt())}"
+            "22F490" -> "7E8 04 62 F4 90 F5" // 96% SoH
+            "22F491" -> {
+                val mv = (packVolts * 10.0).roundToInt().coerceIn(0, 65_535)
+                "7E8 05 62 F4 91 ${hex2(mv ushr 8)} ${hex2(mv)}"
+            }
+            "22F492" -> {
+                val da = (packAmps * 10.0).roundToInt().coerceIn(-32_000, 32_000) and 0xFFFF
+                "7E8 05 62 F4 92 ${hex2(da ushr 8)} ${hex2(da)}"
+            }
+            "22F493" -> "7E8 04 62 F4 93 ${hex2(33 + 40)}"
+            "22F494" -> "7E8 05 62 F4 94 0F 50" // 3.920V
+            "22F495" -> "7E8 05 62 F4 95 0F 32" // 3.890V
+            "22F40D" -> "7E8 04 62 F4 0D ${hex2(speedKmh.roundToInt().coerceIn(0, 255))}"
+            "22F442" -> "7E8 05 62 F4 42 36 B0" // 14.000V aux
+            "22F190" -> formatCan11IsoTpLines("7E8", listOf(0x62, 0xF1, 0x90) + "5YJ3E1EA1PF000123".map { it.code })
+            "190209" -> if (storedDtcCleared) {
+                "7E8 03 59 02 FF"
+            } else {
+                formatCan11IsoTpLines(
+                    "7E8",
+                    listOf(0x59, 0x02, 0xFF, 0x0A, 0xA6, 0x13, 0x89, 0xC1, 0x00, 0x00, 0x24)
+                )
+            }
+            "14FFFFFF", "04" -> {
+                storedDtcCleared = true
+                "7E8 01 54"
+            }
+            else -> "NO DATA"
+        }
+    }
+
+    private fun gmAldlReply(cmd: String): String {
+        if (cmd == "ALDL_CLEAR" || cmd == "04") {
+            storedDtcCleared = true
+            return "44"
+        }
+        if (cmd != "ALDL_POLL" && cmd != "0100" && cmd != "ALDL_DTC") {
+            return "NO DATA"
+        }
+        val d = if (dynamicTelemetry) sampleDynamicSnapshot() else DynamicDriveState(
+            rpm = 850.0, speedKmh = 0.0, ectC = 88.0, iatC = 34.0, oilTempC = 90.0,
+            mapKpa = 34.0, mafGs = 3.1, tpsPercent = 11.5, loadPercent = 24.0,
+            stftPercent = 0.0, ltftPercent = 2.0, timingDeg = 12.0, voltage = 13.9
+        )
+        val frame = ByteArray(26)
+        frame[0] = 0xF4.toByte()
+        frame[1] = (22 + 0x55).toByte() // payload length 22
+        frame[2] = 0x01
+        val p = 3
+        frame[p + 4] = (d.rpm / 25.0).roundToInt().coerceIn(0, 255).toByte()
+        frame[p + 5] = d.speedKmh.roundToInt().coerceIn(0, 255).toByte()
+        frame[p + 6] = ((d.ectC + 40.0) / 0.75).roundToInt().coerceIn(0, 255).toByte()
+        frame[p + 7] = ((d.iatC + 40.0) / 0.75).roundToInt().coerceIn(0, 255).toByte()
+        frame[p + 8] = (d.tpsPercent * 255.0 / 100.0).roundToInt().coerceIn(0, 255).toByte()
+        frame[p + 9] = ((d.mapKpa - 10.0) / 0.4).roundToInt().coerceIn(0, 255).toByte()
+        frame[p + 10] = (d.voltage * 10.0).roundToInt().coerceIn(0, 255).toByte()
+        frame[p + 11] = 102.toByte() // ~0.45V O2
+        frame[p + 12] = 32.toByte() // 32 IAC steps
+        frame[p + 13] = ((d.timingDeg / 0.35) + 64.0).roundToInt().coerceIn(0, 255).toByte()
+        val injRaw = (2.85 / 0.01526).roundToInt().coerceIn(0, 65_535)
+        frame[p + 14] = (injRaw ushr 8).toByte()
+        frame[p + 15] = (injRaw and 0xFF).toByte()
+        frame[p + 16] = 2.toByte() // 0.5 deg knock
+        frame[p + 18] = if (storedDtcCleared) 0x00 else 0x01 // GM-13
+        frame[p + 19] = if (storedDtcCleared) 0x00 else 0x04 // GM-35
+        var sum = 0
+        for (i in 0 until frame.size - 1) sum = (sum + (frame[i].toInt() and 0xFF)) and 0xFF
+        frame[frame.size - 1] = ((256 - sum) and 0xFF).toByte()
+        return "ALDL " + frame.joinToString(" ") { hex2(it.toInt()) }
+    }
+
+    private fun j1939Reply(cmd: String): String {
+        val d = if (dynamicTelemetry) sampleDynamicSnapshot() else DynamicDriveState(
+            rpm = 700.0, speedKmh = 0.0, ectC = 82.0, iatC = 32.0, oilTempC = 86.0,
+            mapKpa = 105.0, mafGs = 8.0, tpsPercent = 15.0, loadPercent = 30.0,
+            stftPercent = 0.0, ltftPercent = 0.0, timingDeg = 10.0, voltage = 24.4
+        )
+        return when (cmd) {
+            "0004F000" -> {
+                val rpmRaw = (d.rpm / 0.125).roundToInt().coerceIn(0, 65_535)
+                val trqB = (d.loadPercent.roundToInt() + 125).coerceIn(0, 250)
+                "18F00400 FF FF ${hex2(trqB)} ${hex2(rpmRaw and 0xFF)} ${hex2(rpmRaw ushr 8)} FF FF FF"
+            }
+            "00EEFE00", "00FEEE00" -> {
+                val ectB = (d.ectC + 40.0).roundToInt().coerceIn(0, 250)
+                val oilRaw = ((d.oilTempC + 273.0) / 0.03125).roundToInt().coerceIn(0, 65_535)
+                "18FEEE00 ${hex2(ectB)} FF ${hex2(oilRaw and 0xFF)} ${hex2(oilRaw ushr 8)} FF FF FF FF"
+            }
+            "00F1FE00" -> {
+                val spdRaw = (d.speedKmh * 256.0).roundToInt().coerceIn(0, 65_535)
+                "18FEF100 FF ${hex2(spdRaw and 0xFF)} ${hex2(spdRaw ushr 8)} FF FF FF FF FF"
+            }
+            "00EFFE00" -> "18FEEF00 7D FF FF 6E FF FF FF FF" // Fuel P 500 kPa, Oil P 440 kPa
+            "00F6FE00" -> {
+                val boostB = (d.mapKpa / 2.0).roundToInt().coerceIn(0, 250)
+                val iatB = (d.iatC + 40.0).roundToInt().coerceIn(0, 250)
+                "18FEF600 FF ${hex2(boostB)} ${hex2(iatB)} FF FF FF FF FF"
+            }
+            "00F7FE00" -> {
+                val vRaw = ((24.4) / 0.05).roundToInt()
+                "18FEF700 FF FF FF FF ${hex2(vRaw and 0xFF)} ${hex2(vRaw ushr 8)} FF FF"
+            }
+            "00CAFE00" -> if (storedDtcCleared) {
+                "18FECA00 00 FF 00 00 00 00 FF FF"
+            } else {
+                // MIL ON (0x40), SPN 100 (0x64 0x00) FMI 1 (0x01) OC 2
+                "18FECA00 40 FF 64 00 01 02 FF FF"
+            }
+            "00CBFE00" -> if (storedDtcCleared) {
+                "18FECB00 00 FF 00 00 00 00 FF FF"
+            } else {
+                "18FECB00 00 FF 6E 00 00 01 FF FF"
+            }
+            "00CCFE00" -> {
+                storedDtcCleared = true
+                "18E8FF00 00 FF FF FF FF CC FE 00"
+            }
+            else -> "NO DATA"
+        }
+    }
+
+    private fun doipUdsReply(cmd: String): String {
+        val d = if (dynamicTelemetry) sampleDynamicSnapshot() else DynamicDriveState(
+            rpm = 950.0, speedKmh = 0.0, ectC = 89.0, iatC = 32.0, oilTempC = 92.0,
+            mapKpa = 36.0, mafGs = 3.2, tpsPercent = 13.0, loadPercent = 27.0,
+            stftPercent = -0.5, ltftPercent = 1.2, timingDeg = 14.0, voltage = 14.2
+        )
+        return when (cmd) {
+            "22F40C" -> {
+                val raw = (d.rpm * 4.0).roundToInt().coerceIn(0, 65_535)
+                "7E8 05 62 F4 0C ${hex2(raw ushr 8)} ${hex2(raw)}"
+            }
+            "22F405" -> "7E8 04 62 F4 05 ${hex2((d.ectC + 40.0).roundToInt())}"
+            "22F190" -> formatCan11IsoTpLines("7E8", listOf(0x62, 0xF1, 0x90) + "WBA8E9C50GK001340".map { it.code })
+            else -> udsEvReply(cmd)
+        }
     }
 
     private data class DynamicDriveState(

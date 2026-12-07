@@ -9,7 +9,9 @@ import com.kaivylabs.kivitunerobd.core.model.VehicleProfile
 import com.kaivylabs.kivitunerobd.data.preferences.UserPreferencesStore
 import com.kaivylabs.kivitunerobd.data.storage.AdapterHistoryRecord
 import com.kaivylabs.kivitunerobd.data.storage.CsvSessionExporter
+import com.kaivylabs.kivitunerobd.data.storage.CustomDefinitionRecord
 import com.kaivylabs.kivitunerobd.data.storage.DataRetentionPolicy
+import com.kaivylabs.kivitunerobd.data.storage.DatabaseMaintenanceResult
 import com.kaivylabs.kivitunerobd.data.storage.DiagnosticSessionSummary
 import com.kaivylabs.kivitunerobd.data.storage.KiviDatabaseHelper
 import com.kaivylabs.kivitunerobd.data.storage.KiviStorageRepository
@@ -36,12 +38,23 @@ import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode06Result
 import com.kaivylabs.kivitunerobd.diagnostic.obd.PidDiscoveryService
 import com.kaivylabs.kivitunerobd.diagnostic.obd.PollingScope
 import com.kaivylabs.kivitunerobd.diagnostic.obd.VehicleInfoResult
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.AdxDefinitionParser
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.AdxProfile
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.DoipVehicleAnnouncement
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ObdbProfile
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ObdbSignalSetParser
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolGroup
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolTransportMode
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessReport
 import com.kaivylabs.kivitunerobd.transport.ConnectionCoordinator
 import com.kaivylabs.kivitunerobd.transport.ConnectionTarget
 import com.kaivylabs.kivitunerobd.transport.ble.BleGattTransport
 import com.kaivylabs.kivitunerobd.transport.bluetooth.BluetoothClassicTransport
+import com.kaivylabs.kivitunerobd.transport.doip.DoipTcpTransport
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatedElmTransport
+import com.kaivylabs.kivitunerobd.transport.usb.RawSerialProtocolBridge
 import com.kaivylabs.kivitunerobd.transport.usb.UsbSerialTransport
 import com.kaivylabs.kivitunerobd.transport.wifi.WifiTcpTransport
 import java.io.OutputStream
@@ -111,17 +124,47 @@ class AppContainer(appContext: Context) {
                     deviceAddress = target.address,
                     deviceName = target.name
                 )
-                is ConnectionTarget.UsbSerial -> UsbSerialTransport(
-                    context = appContext,
-                    deviceId = target.deviceId,
-                    deviceName = target.name,
-                    chipFamily = target.chipFamily,
-                    preferredBaud = target.preferredBaud
-                )
+                is ConnectionTarget.UsbSerial -> {
+                    val requestedRawProf = target.rawProtocol
+                        ?: _activeProfile.value.takeIf { target.rawMode }
+                    if (target.rawMode && requestedRawProf != null) {
+                        val baud = target.preferredBaud ?: activeCustomAdx?.baudRate ?: requestedRawProf.defaultBaud ?: 8192
+                        val usbRaw = UsbSerialTransport(
+                            context = appContext,
+                            deviceId = target.deviceId,
+                            deviceName = target.name,
+                            chipFamily = target.chipFamily,
+                            preferredBaud = baud,
+                            skipAtiAutoBaud = true
+                        )
+                        RawSerialProtocolBridge(
+                            rawTransport = usbRaw,
+                            profile = requestedRawProf,
+                            customAdx = activeCustomAdx,
+                            baudRate = baud
+                        )
+                    } else {
+                        UsbSerialTransport(
+                            context = appContext,
+                            deviceId = target.deviceId,
+                            deviceName = target.name,
+                            chipFamily = target.chipFamily,
+                            preferredBaud = target.preferredBaud
+                        )
+                    }
+                }
                 is ConnectionTarget.WifiTcp -> WifiTcpTransport(
                     context = appContext,
                     host = target.host,
                     port = target.port,
+                    bindToWifiNetwork = true
+                )
+                is ConnectionTarget.DoipEthernet -> DoipTcpTransport(
+                    context = appContext,
+                    host = target.host,
+                    port = target.port,
+                    testerAddress = target.testerAddress,
+                    initialEcuAddress = target.ecuAddress,
                     bindToWifiNetwork = true
                 )
                 is ConnectionTarget.Simulator -> SimulatedElmTransport(
@@ -147,6 +190,27 @@ class AppContainer(appContext: Context) {
         )
     )
     val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
+
+    private val _activeProfile = MutableStateFlow(
+        VehicleProtocolProfile.fromId(
+            runCatching { storageRepository.loadAppSettingSync(SETTING_PROTOCOL_PROFILE) }.getOrNull()
+        )
+    )
+    val activeProfile: StateFlow<VehicleProtocolProfile> = _activeProfile.asStateFlow()
+
+    private val _customInitString = MutableStateFlow(
+        runCatching { storageRepository.loadAppSettingSync(SETTING_CUSTOM_INIT) }.getOrNull().orEmpty()
+    )
+    val customInitString: StateFlow<String> = _customInitString.asStateFlow()
+
+    private val _customProfiles = MutableStateFlow<List<CustomDefinitionRecord>>(emptyList())
+    val customProfiles: StateFlow<List<CustomDefinitionRecord>> = _customProfiles.asStateFlow()
+
+    @Volatile
+    private var activeCustomAdx: AdxProfile? = null
+
+    @Volatile
+    private var activeCustomObdb: ObdbProfile? = null
 
     private var activePollingEngine: LivePollingEngine? = null
     private var snapshotForwardJob: Job? = null
@@ -215,6 +279,20 @@ class AppContainer(appContext: Context) {
                 storageRepository.saveAppSetting(SETTING_APP_LANGUAGE, prefs.language.code)
                 _appLanguage.value = prefs.language
             }
+            if (prefs != null) {
+                val prof = VehicleProtocolProfile.fromId(prefs.protocolProfileId)
+                if (storageRepository.loadAppSetting(SETTING_PROTOCOL_PROFILE) == null) {
+                    _activeProfile.value = prof
+                }
+                if (storageRepository.loadAppSetting(SETTING_CUSTOM_INIT) == null && prefs.customInitCommands.isNotBlank()) {
+                    _customInitString.value = prefs.customInitCommands
+                }
+            }
+            val loadedCustom = storageRepository.listCustomProfiles()
+            _customProfiles.value = loadedCustom
+            val activeCustomId = prefs?.activeCustomProfileId
+            applyLoadedCustomProfile(loadedCustom.firstOrNull { it.id == activeCustomId })
+
             if (prefs != null && prefs.retentionPolicy != DataRetentionPolicy.UNLIMITED) {
                 storageRepository.pruneByPolicy(prefs.retentionPolicy, System.currentTimeMillis())
             }
@@ -225,6 +303,9 @@ class AppContainer(appContext: Context) {
             if (_vehicles.value.isEmpty() && loadedVehicles.isNotEmpty()) {
                 _vehicles.value = loadedVehicles
                 _activeVehicleId.value = loadedActiveId
+                loadedVehicles.firstOrNull { it.id == loadedActiveId }?.protocolProfileId?.let { vpId ->
+                    _activeProfile.value = VehicleProtocolProfile.fromId(vpId)
+                }
             }
             refreshHistoryAndStatsLocked()
         }
@@ -235,6 +316,112 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             storageRepository.saveAppSetting(SETTING_APP_LANGUAGE, language.code)
             userPreferencesStore.setLanguage(language)
+        }
+    }
+
+    fun setVehicleProtocolProfile(profile: VehicleProtocolProfile) {
+        _activeProfile.value = profile
+        appScope.launch {
+            storageRepository.saveAppSetting(SETTING_PROTOCOL_PROFILE, profile.id)
+            userPreferencesStore.setProtocolProfileId(profile.id)
+        }
+    }
+
+    fun setCustomInitString(raw: String) {
+        _customInitString.value = raw
+        appScope.launch {
+            storageRepository.saveAppSetting(SETTING_CUSTOM_INIT, raw)
+            userPreferencesStore.setCustomInitCommands(raw)
+        }
+    }
+
+    suspend fun importCustomDefinition(fileName: String, rawContent: String): Result<CustomDefinitionRecord> {
+        val trimmed = rawContent.trim()
+        val isAdx = fileName.endsWith(".adx", ignoreCase = true) || trimmed.startsWith("<")
+        return if (isAdx) {
+            AdxDefinitionParser.parse(trimmed, fallbackName = fileName.removeSuffix(".adx")).map { parsed ->
+                val rec = CustomDefinitionRecord(
+                    id = UUID.randomUUID().toString(),
+                    name = parsed.title,
+                    kind = "ADX",
+                    payload = trimmed,
+                    byteSize = trimmed.toByteArray(Charsets.UTF_8).size,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                storageRepository.upsertCustomProfile(rec)
+                userPreferencesStore.setActiveCustomProfileId(rec.id)
+                _customProfiles.value = storageRepository.listCustomProfiles()
+                applyLoadedCustomProfile(rec)
+                refreshHistoryAndStatsLocked()
+                rec
+            }
+        } else {
+            ObdbSignalSetParser.parse(trimmed, fallbackName = fileName.removeSuffix(".json")).map { parsed ->
+                val rec = CustomDefinitionRecord(
+                    id = UUID.randomUUID().toString(),
+                    name = parsed.name,
+                    kind = "OBDB",
+                    payload = trimmed,
+                    byteSize = trimmed.toByteArray(Charsets.UTF_8).size,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                storageRepository.upsertCustomProfile(rec)
+                userPreferencesStore.setActiveCustomProfileId(rec.id)
+                _customProfiles.value = storageRepository.listCustomProfiles()
+                applyLoadedCustomProfile(rec)
+                refreshHistoryAndStatsLocked()
+                rec
+            }
+        }
+    }
+
+    fun selectCustomProfile(id: String?) {
+        val rec = _customProfiles.value.firstOrNull { it.id == id }
+        applyLoadedCustomProfile(rec)
+        appScope.launch {
+            userPreferencesStore.setActiveCustomProfileId(rec?.id)
+        }
+    }
+
+    fun deleteCustomProfile(id: String) {
+        appScope.launch {
+            storageRepository.deleteCustomProfile(id)
+            val remaining = storageRepository.listCustomProfiles()
+            _customProfiles.value = remaining
+            if (userPreferencesStore.preferences.first().activeCustomProfileId == id) {
+                userPreferencesStore.setActiveCustomProfileId(null)
+                applyLoadedCustomProfile(null)
+            }
+            refreshHistoryAndStatsLocked()
+        }
+    }
+
+    suspend fun compactDatabase(): DatabaseMaintenanceResult {
+        val res = storageRepository.compactAndOptimize()
+        refreshHistoryAndStatsLocked()
+        return res
+    }
+
+    suspend fun discoverDoipVehicles(): List<DoipVehicleAnnouncement> =
+        DoipTcpTransport.discoverVehiclesUdp()
+
+    private fun applyLoadedCustomProfile(rec: CustomDefinitionRecord?) {
+        if (rec == null) {
+            activeCustomAdx = null
+            activeCustomObdb = null
+            PidCatalog.clearDynamicDefinitions()
+            return
+        }
+        if (rec.kind == "ADX") {
+            val parsed = AdxDefinitionParser.parse(rec.payload, rec.name).getOrNull()
+            activeCustomAdx = parsed
+            activeCustomObdb = null
+            PidCatalog.registerDynamicDefinitions(parsed?.pidDefinitions.orEmpty())
+        } else {
+            val parsed = ObdbSignalSetParser.parse(rec.payload, rec.name).getOrNull()
+            activeCustomObdb = parsed
+            activeCustomAdx = null
+            PidCatalog.registerDynamicDefinitions(parsed?.pidDefinitions.orEmpty())
         }
     }
 
@@ -270,11 +457,18 @@ class AppContainer(appContext: Context) {
 
     fun connectAdapterAsync(
         target: ConnectionTarget,
-        preferredProtocol: ObdProtocol
+        preferredProtocol: ObdProtocol,
+        vehicleProfile: VehicleProtocolProfile = _activeProfile.value
     ): Deferred<ObdOutcome<AdapterInitReport>> {
         connectJob?.cancel()
+        val sanitizedCustom = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value)
         val deferred = appScope.async(Dispatchers.IO) {
-            connectionCoordinator.connect(target, preferredProtocol)
+            connectionCoordinator.connect(
+                target = target,
+                preferredProtocol = preferredProtocol,
+                vehicleProfile = vehicleProfile,
+                customInitCommands = sanitizedCustom
+            )
         }
         connectJob = deferred
         return deferred
@@ -313,14 +507,69 @@ class AppContainer(appContext: Context) {
 
         recordConnectedAdapter(initReport.firmwareId, initReport.protocolDescription ?: initReport.protocol.displayName)
 
+        val activeProf = initReport.vehicleProfile
         val discovered = withContext(Dispatchers.IO) {
-            PidDiscoveryService.discoverMode01(
-                session = session,
-                protocolFamily = initReport.protocol.family,
-                initialBlock00 = initReport.initialSupportedPids
-            )
+            if (activeProf.supportsMode01Fallback) {
+                PidDiscoveryService.discoverMode01(
+                    session = session,
+                    protocolFamily = initReport.protocol.family,
+                    initialBlock00 = initReport.initialSupportedPids
+                )
+            } else {
+                com.kaivylabs.kivitunerobd.diagnostic.obd.DiscoveredPidSet(emptySet(), emptyMap())
+            }
         }
-        val pollablePids = discovered.pollableSensorPids
+        val pollablePids = linkedSetOf<Int>().apply {
+            addAll(discovered.pollableSensorPids)
+            when (activeProf) {
+                VehicleProtocolProfile.UDS_EV_ZEVON_UDS,
+                VehicleProtocolProfile.DOIP_ETHERNET_UDS -> {
+                    addAll(
+                        listOf(
+                            0x0D, 0x42,
+                            PidCatalog.EXT_EV_SOC, PidCatalog.EXT_EV_SOH,
+                            PidCatalog.EXT_EV_PACK_VOLTAGE, PidCatalog.EXT_EV_PACK_CURRENT,
+                            PidCatalog.EXT_EV_PACK_POWER, PidCatalog.EXT_EV_PACK_TEMP,
+                            PidCatalog.EXT_EV_CELL_MAX, PidCatalog.EXT_EV_CELL_MIN
+                        )
+                    )
+                    if (activeProf == VehicleProtocolProfile.DOIP_ETHERNET_UDS) {
+                        addAll(listOf(0x0C, 0x05))
+                    }
+                }
+                VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY -> {
+                    addAll(
+                        listOf(
+                            0x0C, 0x0D, 0x05, 0x0F, 0x42, 0x5C, 0x62,
+                            PidCatalog.EXT_J1939_OIL_PRESSURE,
+                            PidCatalog.EXT_J1939_BOOST_PRESSURE,
+                            PidCatalog.EXT_J1939_FUEL_PRESSURE
+                        )
+                    )
+                }
+                VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER -> {
+                    addAll(
+                        listOf(
+                            0x0C, 0x0D, 0x05, 0x0F, 0x11, 0x0B, 0x42, 0x0E,
+                            PidCatalog.EXT_ALDL_IAC_STEPS,
+                            PidCatalog.EXT_ALDL_O2_VOLTAGE,
+                            PidCatalog.EXT_ALDL_INJ_PW_MS,
+                            PidCatalog.EXT_ALDL_KNOCK_RETARD
+                        )
+                    )
+                    activeCustomAdx?.pidDefinitions?.forEach { add(it.pid) }
+                }
+                VehicleProtocolProfile.RAW_KLINE_DIRECT -> {
+                    addAll(listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11))
+                }
+                else -> {
+                    if (activeProf.group == ProtocolGroup.JOBD_JAPAN) {
+                        addAll(listOf(0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x42))
+                    }
+                }
+            }
+            activeCustomObdb?.pidDefinitions?.forEach { add(it.pid) }
+        }
         telemetryStore.startSession(pollablePids)
         initReport.batteryVoltage?.let { volts ->
             telemetryStore.recordAdapterVoltage(volts, System.currentTimeMillis())
@@ -355,7 +604,7 @@ class AppContainer(appContext: Context) {
             session = session,
             protocol = initReport.protocol,
             store = telemetryStore,
-            supportsMultiPid = true,
+            supportsMultiPid = activeProf.transportMode == ProtocolTransportMode.ELM327,
             onReadingsDecoded = { readings ->
                 telemetryRecorder.enqueue(readings)
             },
@@ -363,7 +612,10 @@ class AppContainer(appContext: Context) {
                 appScope.launch {
                     connectionCoordinator.reconnectIfAllowed()
                 }
-            }
+            },
+            vehicleProfile = activeProf,
+            customAdx = activeCustomAdx,
+            customObdb = activeCustomObdb
         ).apply {
             updatePollingConfig(currentPollingRate, currentMultiPidEnabled)
             setScope(currentPollingScope)
@@ -617,7 +869,12 @@ class AppContainer(appContext: Context) {
             }
             return
         }
-        val service = DiagnosticService(session = session, protocolFamily = initReport.protocol.family)
+        val service = DiagnosticService(
+            session = session,
+            protocolFamily = initReport.protocol.family,
+            vehicleProfile = initReport.vehicleProfile,
+            customAdx = activeCustomAdx
+        )
         diagnosticJob = appScope.launch {
             _diagnosticSnapshot.update { it.copy(busyOperation = operation, errorMessage = null) }
             try {
@@ -752,6 +1009,7 @@ class AppContainer(appContext: Context) {
             is ConnectionTarget.Ble -> Triple("BLE", target.name, target.address)
             is ConnectionTarget.UsbSerial -> Triple("USB_OTG", target.name, "${target.vendorId}:${target.productId}")
             is ConnectionTarget.WifiTcp -> Triple("WIFI_TCP", target.name, "${target.host}:${target.port}")
+            is ConnectionTarget.DoipEthernet -> Triple("DOIP_ETHERNET", target.name, "${target.host}:${target.port}")
             is ConnectionTarget.Simulator -> Triple("SIMULATOR", target.label, target.profile.name)
         }
         val isClone = connectionCoordinator.capabilityReport.value?.flagsFakeOkClone == true
@@ -788,10 +1046,12 @@ class AppContainer(appContext: Context) {
         model: String,
         modelYear: Int?,
         engineInfo: String,
-        vin: String?
+        vin: String?,
+        protocolProfileId: String? = null
     ): VehicleProfile {
         val resolvedId = id ?: UUID.randomUUID().toString()
         val existing = _vehicles.value.firstOrNull { it.id == resolvedId }
+        val resolvedProfileId = protocolProfileId ?: existing?.protocolProfileId
         val profile = VehicleProfile(
             id = resolvedId,
             manufacturer = manufacturer.trim(),
@@ -802,7 +1062,9 @@ class AppContainer(appContext: Context) {
             protocol = existing?.protocol,
             calibrationId = existing?.calibrationId,
             cvn = existing?.cvn,
-            supportedPidCount = existing?.supportedPidCount
+            supportedPidCount = existing?.supportedPidCount,
+            protocolProfileId = resolvedProfileId,
+            customProfileId = existing?.customProfileId
         )
         _vehicles.update { current ->
             val index = current.indexOfFirst { it.id == resolvedId }
@@ -827,11 +1089,13 @@ class AppContainer(appContext: Context) {
     }
 
     fun selectVehicle(id: String) {
-        if (_vehicles.value.any { it.id == id }) {
-            _activeVehicleId.value = id
-            appScope.launch {
-                storageRepository.setActiveVehicle(id)
-            }
+        val selected = _vehicles.value.firstOrNull { it.id == id } ?: return
+        _activeVehicleId.value = id
+        selected.protocolProfileId?.let { vpId ->
+            setVehicleProtocolProfile(VehicleProtocolProfile.fromId(vpId))
+        }
+        appScope.launch {
+            storageRepository.setActiveVehicle(id)
         }
     }
 
@@ -850,5 +1114,7 @@ class AppContainer(appContext: Context) {
 
     companion object {
         private const val SETTING_APP_LANGUAGE = "app_language"
+        private const val SETTING_PROTOCOL_PROFILE = "protocol_profile_id"
+        private const val SETTING_CUSTOM_INIT = "custom_init_commands"
     }
 }

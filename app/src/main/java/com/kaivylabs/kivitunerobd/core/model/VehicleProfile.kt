@@ -11,7 +11,9 @@ data class VehicleProfile(
     val protocol: String? = null,
     val calibrationId: String? = null,
     val cvn: String? = null,
-    val supportedPidCount: Int? = null
+    val supportedPidCount: Int? = null,
+    val protocolProfileId: String? = null,
+    val customProfileId: String? = null
 ) {
     val displayName: String
         get() = listOfNotNull(

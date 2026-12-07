@@ -36,6 +36,7 @@ class TelemetrySessionRecorder(
 ) {
     private val bufferLock = Any()
     private val pendingSamples = ArrayDeque<LiveDataSampleRow>(256)
+    private val lastEnqueuedByPid = mutableMapOf<Int, Pair<Long, Long>>()
     private val flushMutex = Mutex()
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
 
@@ -49,6 +50,7 @@ class TelemetrySessionRecorder(
     fun startRecording(sessionId: String, scope: CoroutineScope) {
         synchronized(bufferLock) {
             pendingSamples.clear()
+            lastEnqueuedByPid.clear()
         }
         flushJob?.cancel()
         activeSessionId = sessionId
@@ -75,7 +77,19 @@ class TelemetrySessionRecorder(
 
         val shouldFlushNow = synchronized(bufferLock) {
             if (activeSessionId != targetSessionId) return@synchronized false
+            var insertedCount = 0
             for (reading in readings) {
+                val quantized = Math.round(reading.value * 100.0)
+                val prev = lastEnqueuedByPid[reading.pid]
+                if (prev != null && prev.first == quantized &&
+                    (reading.timestampMs - prev.second) in 0L until DEDUP_WINDOW_MS
+                ) {
+                    continue
+                }
+                lastEnqueuedByPid[reading.pid] = quantized to reading.timestampMs
+                if (pendingSamples.size >= MAX_PENDING_SAMPLES) {
+                    pendingSamples.removeFirst()
+                }
                 pendingSamples.addLast(
                     LiveDataSampleRow(
                         timestampMs = reading.timestampMs,
@@ -84,9 +98,12 @@ class TelemetrySessionRecorder(
                         rawValue = reading.value
                     )
                 )
+                insertedCount++
             }
-            val currentCount = _recordingState.value.samplesRecorded + readings.size
-            _recordingState.value = _recordingState.value.copy(samplesRecorded = currentCount)
+            if (insertedCount > 0) {
+                val currentCount = _recordingState.value.samplesRecorded + insertedCount
+                _recordingState.value = _recordingState.value.copy(samplesRecorded = currentCount)
+            }
             pendingSamples.size >= flushBatchSize
         }
 
@@ -135,5 +152,10 @@ class TelemetrySessionRecorder(
                 onFlushCompleted?.invoke()
             }
         }
+    }
+
+    companion object {
+        const val MAX_PENDING_SAMPLES = 2_000
+        const val DEDUP_WINDOW_MS = 500L
     }
 }

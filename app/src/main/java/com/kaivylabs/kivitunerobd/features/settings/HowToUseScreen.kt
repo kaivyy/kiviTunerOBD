@@ -71,6 +71,7 @@ internal enum class HowToIllustrationKind {
     OBD_PORT,
     IGNITION_ON,
     ADAPTER_CONNECT,
+    MULTI_PROTOCOL_ADAPTERS,
     LIVE_DASHBOARD,
     DTC_DIAGNOSTICS,
     RECORD_EXPORT
@@ -96,6 +97,83 @@ internal data class FeatureGuideItem(
     val title: String,
     val badge: String,
     val description: String
+)
+
+internal data class VehicleSupportGuideItem(
+    val id: String,
+    val title: String,
+    val protocolBadge: String,
+    val adapterRequired: String,
+    val summary: String
+)
+
+internal fun howToUseVehicleGuides(language: AppLanguage): List<VehicleSupportGuideItem> = listOf(
+    VehicleSupportGuideItem(
+        id = "obd2_standard",
+        title = localizedText(language, "Passenger Cars (OBD-II / EOBD)", "Mobil Umum (OBD-II / EOBD)"),
+        protocolBadge = "CAN / ISO 9141 / KWP / J1850",
+        adapterRequired = "ELM327 (BT / BLE / USB / Wi-Fi)",
+        summary = localizedText(
+            language,
+            "Most ~2001+ European/US/modern Asian vehicles. Works out-of-the-box using Standard OBD-II Auto (Modes 01-0A).",
+            "Umum pada mobil ~2001+ dan mobil modern. Langsung terbaca dengan profil Standar OBD-II Otomatis (Mode 01-0A)."
+        )
+    ),
+    VehicleSupportGuideItem(
+        id = "jobd_japan",
+        title = localizedText(language, "JOBD Japanese Cars (~2000-2013)", "JOBD Mobil Jepang (~2000-2013)"),
+        protocolBadge = "K-Line KWP2000 / Mode 21",
+        adapterRequired = "ELM327 v1.5 (PIC18F25K80)",
+        summary = localizedText(
+            language,
+            "Older JDM / Indonesian Toyota (Avanza/Innova/Vios), Daihatsu (Xenia/Terios), Suzuki, Honda & Nissan. Pick a JOBD profile to apply ATIB/ATIIA/ATSH init and Mode 21xx polling.",
+            "Untuk Toyota/Daihatsu, Suzuki, Honda, dan Nissan pra-OBD2 penuh di Indonesia. Pilih profil JOBD untuk init ATIB/ATIIA/ATSH otomatis & polling Mode 21xx."
+        )
+    ),
+    VehicleSupportGuideItem(
+        id = "gm_aldl_blazer",
+        title = localizedText(language, "Opel Blazer & GM OBD-I", "Opel Blazer & GM OBD-I (Pra-OBD2)"),
+        protocolBadge = "GM ALDL 8192 baud + .ADX",
+        adapterRequired = localizedText(language, "USB FTDI ALDL Cable (No ELM327)", "Kabel USB FTDI ALDL (Bukan ELM327)"),
+        summary = localizedText(
+            language,
+            "Opel Blazer SOHC/DOHC 2.2L GM Delco ECMs do not use ELM327. Select 'Opel Blazer / GM ALDL 8192' + Raw FTDI USB mode, optionally import a TunerPro .adx file.",
+            "Opel Blazer SOHC/DOHC memakai ECM GM Delco 8192 baud. Pilih profil 'Opel Blazer / GM ALDL 8192', aktifkan mode Raw FTDI di USB OTG, dan opsional impor file .adx."
+        )
+    ),
+    VehicleSupportGuideItem(
+        id = "uds_ev",
+        title = localizedText(language, "Modern UDS, Hybrid & EV", "Mobil Modern, Hybrid & Listrik (EV)"),
+        protocolBadge = "ISO 14229 UDS / J1979-2/3 / OBDb",
+        adapterRequired = "CAN ELM327 / USB / BLE + OBDb JSON",
+        summary = localizedText(
+            language,
+            "Reads 3-byte UDS DTCs (0x19), extended DIDs (0x22) for HV Battery SoC, SoH, Pack Voltage, Current, Cell Min/Max, plus imported OBDb signalsets/v3 JSON profiles.",
+            "Membaca DTC UDS 3-byte (0x19), DID (0x22) baterai HV EV (SoC, SoH, Tegangan, Arus, Suhu, Sel Min/Maks), serta mendukung impor profil JSON komunitas OBDb."
+        )
+    ),
+    VehicleSupportGuideItem(
+        id = "motorcycles",
+        title = localizedText(language, "Motorcycles (Euro 5+ & K-Line)", "Sepeda Motor (Euro 5+ & Injeksi Lama)"),
+        protocolBadge = "ISO 19689 6-Pin / KWP2000",
+        adapterRequired = localizedText(language, "3/4/6-Pin Breakout + ELM327 / USB KKL", "Kabel Soket Motor 3/4/6-Pin + ELM327 / USB KKL"),
+        summary = localizedText(
+            language,
+            "Euro 5+ bikes (Honda, Yamaha, Suzuki, Kawasaki, KTM) connect cleanly via 6-pin ISO 19689 -> ELM327; older K-Line bikes use Direct USB KKL (10400 baud fast-init).",
+            "Motor Euro 5+ terhubung memakai kabel 6-pin ISO 19689 -> ELM327; motor K-Line lebih tua memakai mode USB K-Line Langsung (10400 baud fast-init)."
+        )
+    ),
+    VehicleSupportGuideItem(
+        id = "j1939_doip",
+        title = localizedText(language, "Heavy-Duty Trucks & DoIP Ethernet", "Truk/Diesel Berat (J1939) & DoIP Modern"),
+        protocolBadge = "SAE J1939-73 / ISO 13400 DoIP",
+        adapterRequired = "ELM327 (J1939) or LAN / USB Ethernet (DoIP)",
+        summary = localizedText(
+            language,
+            "Commercial diesels decode J1939 PGN telemetry (RPM, Oil/Boost Pressure, 24V) & DM1/DM2 SPN/FMI faults. 2020+ DoIP vehicles connect over Wi-Fi/ENET UDP/TCP port 13400.",
+            "Truk/bus komersial membaca PGN J1939 (RPM, Oli, Turbo, 24V) & kode DM1/DM2 SPN/FMI. Mobil DoIP 2020+ terhubung lewat Wi-Fi/ENET port 13400."
+        )
+    )
 )
 
 internal fun howToUseFeatures(language: AppLanguage): List<FeatureGuideItem> = listOf(
@@ -141,12 +219,12 @@ internal fun howToUseFeatures(language: AppLanguage): List<FeatureGuideItem> = l
     ),
     FeatureGuideItem(
         id = "settings",
-        title = localizedText(language, "Settings & Preferences", "Pengaturan & Preferensi"),
-        badge = "DB Saved",
+        title = localizedText(language, "Settings, Anti-Bloat & Protocols", "Pengaturan, Anti-Bloat & Protokol"),
+        badge = "SQLite v3",
         description = localizedText(
             language,
-            "Configure Bluetooth Classic, BLE, USB OTG, Wi-Fi adapters, preferred ELM327 protocol (ATSPx), Live Polling Rate & multi-PID CAN batching, Language (EN/ID saved permanently in SQLite), accent color, units, and CSV storage.",
-            "Mengatur adaptor Bluetooth Classic, BLE, USB OTG, Wi-Fi, protokol ELM327 (ATSPx), kecepatan polling & multi-PID CAN, Bahasa (EN/ID tersimpan permanen di SQLite), warna aksen, satuan, dan penyimpanan CSV."
+            "Select Vehicle & Protocol Profiles (OBD-II, JOBD, UDS/EV, GM ALDL, J1939, DoIP), import .adx or OBDb JSON definitions, tune polling speed, switch Language (EN/ID saved in SQLite), and compact SQLite WAL storage anytime.",
+            "Pilih Profil Kendaraan & Protokol (OBD-II, JOBD, UDS/EV, GM ALDL, J1939, DoIP), impor definisi .adx / OBDb JSON, atur polling, ganti Bahasa (EN/ID tersimpan permanen di SQLite), serta padatkan SQLite anti-bloat."
         )
     ),
     FeatureGuideItem(
@@ -155,8 +233,8 @@ internal fun howToUseFeatures(language: AppLanguage): List<FeatureGuideItem> = l
         badge = "ATQQ / Demo",
         description = localizedText(
             language,
-            "Adapter Check verifies firmware, Pin-16 battery voltage, responding ECUs, AT command latency trace, and ATQQ clone detection. Protocol Simulator provides 5 offline modes: CAN 11-bit Live Drive (demo), CAN 29-bit (Honda/Euro), Legacy ISO 9141-2 (K-Line/Mode 05), Low Voltage (<9V test), and Fake-OK Clone test.",
-            "Cek Adaptor menampilkan firmware, tegangan Pin-16, ECU aktif, jejak latensi AT, dan deteksi kloningan ATQQ. Simulator Protokol menyediakan 5 mode uji offline: Simulasi Berkendara CAN 11-bit (demo utama), CAN 29-bit (Honda/Eropa), Legacy ISO 9141-2 (K-Line/Mode 05), Tegangan <9V (uji drop aki), dan Kloningan Fake-OK."
+            "Adapter Check verifies firmware, Pin-16 voltage, active ECU protocol, AT command latency, and ATQQ clone detection. Includes 10 offline simulators covering CAN, JOBD K-Line, EV ZEVonUDS, Opel Blazer ALDL, Truck J1939, and DoIP Ethernet.",
+            "Cek Adaptor menampilkan firmware, tegangan Pin-16, protokol aktif, jejak latensi AT, dan deteksi kloningan ATQQ. Dilengkapi 10 profil simulator offline termasuk JOBD, Mobil Listrik EV, Opel Blazer ALDL, Truk J1939, dan DoIP."
         )
     )
 )
@@ -226,33 +304,33 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
         number = "03",
         title = localizedText(
             language,
-            "Connect Your ELM327 Adapter",
-            "Hubungkan Adaptor ELM327"
+            "Pick Your Vehicle Protocol & Connect",
+            "Pilih Profil Kendaraan & Hubungkan Adaptor"
         ),
         summary = localizedText(
             language,
-            "Choose Bluetooth Classic, BLE, USB OTG, or Wi-Fi in Settings -> Connections.",
-            "Pilih jenis koneksi Bluetooth Classic, BLE, USB OTG, atau Wi-Fi melalui menu Pengaturan."
+            "Choose OBD-II, JOBD, UDS/EV, J1939, Opel Blazer ALDL, or DoIP under Settings -> Vehicle & Protocol Profile, then pair Bluetooth, USB OTG, or Wi-Fi/DoIP.",
+            "Pilih profil OBD-II, JOBD, UDS/EV, J1939, Opel Blazer ALDL, atau DoIP di Pengaturan -> Profil Kendaraan & Protokol, lalu sambungkan Bluetooth, USB OTG, atau Wi-Fi/DoIP."
         ),
         bullets = if (language == AppLanguage.INDONESIAN) {
             listOf(
-                "Bluetooth Classic: pasangkan dongle (umumnya PIN 1234 atau 0000) di pengaturan Android lalu pilih perangkat.",
-                "BLE / USB OTG: pindai perangkat GATT atau sambungkan kabel USB host dan izinkan akses.",
-                "Wi-Fi: sambungkan HP ke Wi-Fi adaptor lalu hubungkan TCP 192.168.0.10:35000."
+                "ELM327 BT / BLE / Wi-Fi: cocok untuk mobil OBD-II, JOBD (v1.5 PIC18F25K80), EV/UDS, Motor Euro 5 (6-pin) & Truk J1939.",
+                "USB FTDI Raw (ALDL 8192 / KKL): khusus Opel Blazer, mobil pra-OBD2, & motor K-Line (bukan lewat ELM327).",
+                "DoIP Ethernet/Wi-Fi: pindai UDP/TCP port 13400 untuk mobil generasi terbaru."
             )
         } else {
             listOf(
-                "Bluetooth Classic: pair the dongle in Android settings (usually PIN 1234 or 0000), then pick it.",
-                "BLE / USB OTG: scan GATT devices directly or attach a USB host adapter and grant USB permission.",
-                "Wi-Fi: join the adapter's Wi-Fi AP first, then connect to TCP 192.168.0.10:35000."
+                "ELM327 BT / BLE / Wi-Fi: works for OBD-II cars, JOBD (use PIC18F25K80 v1.5), EV/UDS, Euro 5 Bikes & J1939 Trucks.",
+                "USB FTDI Raw (ALDL 8192 / KKL): required for Opel Blazer GM ALDL and non-OBD2 K-Line cables.",
+                "DoIP Ethernet/Wi-Fi: connects via UDP/TCP port 13400 for modern Ethernet gateways."
             )
         },
         tip = localizedText(
             language,
-            "Check the top status badge: Connected (green) means the vehicle bus is ready.",
-            "Periksa lencana status di atas: Terhubung (hijau) menandakan jalur ECU siap digunakan."
+            "No cable handy? Open Connection Diagnostics to test all 10 vehicle simulators offline.",
+            "Belum ada kabel? Buka Diagnostik Koneksi untuk menguji semua 10 simulator kendaraan secara offline."
         ),
-        illustration = HowToIllustrationKind.ADAPTER_CONNECT
+        illustration = HowToIllustrationKind.MULTI_PROTOCOL_ADAPTERS
     ),
     HowToStepSpec(
         number = "04",
@@ -353,39 +431,52 @@ internal fun howToUseTroubleshooting(language: AppLanguage): List<Troubleshootin
         id = "no_data",
         title = localizedText(
             language,
-            "Adapter connected, but ECU returns NO DATA",
-            "Adaptor terhubung, tetapi ECU menampilkan NO DATA"
+            "JOBD or older car returns NO DATA",
+            "Mobil JOBD / mobil tua menampilkan NO DATA"
         ),
         solution = localizedText(
             language,
-            "Ensure ignition is fully in ON (not ACC). For older cars (pre-2008 / K-Line ISO 9141 or KWP2000), try selecting protocol 3, 4, or 5 in Settings -> ELM327 Protocol, or use Auto (0).",
-            "Pastikan kunci kontak penuh di posisi ON (bukan ACC). Untuk mobil lama (pra-2008 / K-Line ISO 9141 atau KWP2000), coba pilih protokol 3, 4, atau 5 di Pengaturan -> Protokol ELM327, atau gunakan Auto (0)."
+            "Ensure ignition is fully ON (not ACC). For Japanese JOBD models (Toyota/Daihatsu/Suzuki/Nissan), switch Settings -> Vehicle & Protocol Profile to the matching JOBD preset (uses ATIB96/ATIIA13/ATSH init & Mode 21). Use a genuine PIC18F25K80 ELM327 v1.5 rather than stripped v2.1 clones.",
+            "Pastikan kunci kontak ON penuh. Untuk mobil Jepang JOBD (Toyota/Daihatsu/Suzuki/Nissan), pilih preset JOBD di Pengaturan -> Profil Kendaraan & Protokol agar init ATIB/ATIIA/ATSH dan Mode 21 aktif. Disarankan memakai adaptor ELM327 v1.5 chip PIC18F25K80, hindari clone murah v2.1."
+        )
+    ),
+    TroubleshootingGuideItem(
+        id = "opel_blazer",
+        title = localizedText(
+            language,
+            "Opel Blazer / GM OBD-I (12-Pin ALDL) setup",
+            "Cara pakai di Opel Blazer / GM OBD-I (ALDL 12-Pin)"
+        ),
+        solution = localizedText(
+            language,
+            "Generic Bluetooth/Wi-Fi ELM327 dongles cannot speak 8192 baud ALDL. Connect a USB FTDI ALDL 8192 baud cable via USB OTG, open Settings -> Vehicle & Protocol Profile -> Opel Blazer / GM ALDL 8192 (optionally import your .adx file), then open Settings -> USB OTG -> Raw FTDI (ALDL / KKL) and tap Connect.",
+            "Dongle ELM327 biasa tidak bisa membaca protokol 8192 baud ALDL. Gunakan kabel USB FTDI ALDL via OTG, pilih Profil Opel Blazer / GM ALDL 8192 (dan opsional impor file .adx), lalu di Pengaturan -> USB OTG pilih mode Raw FTDI (ALDL / KKL) -> 8192 baud dan hubungkan."
         )
     ),
     TroubleshootingGuideItem(
         id = "clone_adapter",
         title = localizedText(
             language,
-            "Connection drops or adapter acts slow",
-            "Koneksi sering putus atau adaptor terasa lambat"
+            "Connection drops or SQLite storage grows over time",
+            "Koneksi lambat atau cara menjaga memori SQLite tetap ringan"
         ),
         solution = localizedText(
             language,
-            "Some budget ELM327 v2.1 clones fail multi-PID CAN requests. Open Settings -> Live Polling Rate, switch to Balanced or Battery Saver, or turn CAN Multi-PID Batching OFF, and inspect Connection Diagnostics.",
-            "Sebagian adaptor kloningan ELM327 v2.1 tidak stabil saat batch multi-PID. Buka Pengaturan -> Kecepatan Polling Live, pilih Seimbang atau Hemat Baterai, atau matikan Multi-PID CAN Batching lalu cek Diagnostik Koneksi."
+            "For unstable clones, switch Polling Rate to Balanced/Battery Saver or disable Multi-PID Batching. To prevent database bloat, kiviTunerOBD defaults to 50-session retention, 500ms sample deduplication, 4 MB WAL cap, and provides a 1-tap 'Compact & Optimize SQLite' button in Settings -> Storage.",
+            "Jika adaptor kloningan melambat, atur Kecepatan Polling ke Seimbang/Hemat atau matikan Multi-PID Batching. Untuk mencegah database membengkak, aplikasi otomatis membatasi WAL 4 MB, menghapus sampel kembar 500ms, dan menyediakan tombol Padatkan SQLite di Pengaturan -> Penyimpanan."
         )
     ),
     TroubleshootingGuideItem(
         id = "safety",
         title = localizedText(
             language,
-            "Safe driving & Mode 04 reset notice",
-            "Keselamatan berkendara & efek reset Mode 04"
+            "Safe driving & fault clear notice",
+            "Keselamatan berkendara & efek hapus DTC"
         ),
         solution = localizedText(
             language,
-            "Always mount your phone securely and let a passenger interact with diagnostic controls while driving. Clearing DTCs (Mode 04) also resets Freeze Frame and emission readiness counters.",
-            "Selalu pasang ponsel di dudukan yang aman dan hindari mengoperasikan layar saat mengemudi. Menghapus DTC (Mode 04) juga menghapus Freeze Frame dan mengulang status monitor kesiapan emisi."
+            "Always mount your phone securely and avoid operating diagnostics while driving. Clearing DTCs (Mode 04 / UDS 0x14) resets Freeze Frame and emission readiness counters.",
+            "Pasang ponsel dengan aman dan jangan mengoperasikan fitur diagnostik sambil menyetir. Menghapus DTC (Mode 04 / UDS 0x14) juga mereset Freeze Frame dan status monitor kesiapan."
         )
     )
 )
@@ -400,6 +491,7 @@ fun HowToUseScreen(
     val colors = KiviTheme.colors
     val language = LocalAppLanguage.current
     val steps = remember(language) { howToUseSteps(language) }
+    val vehicleGuides = remember(language) { howToUseVehicleGuides(language) }
     val features = remember(language) { howToUseFeatures(language) }
     val faqItems = remember(language) { howToUseTroubleshooting(language) }
     var expandedFaqId by remember { mutableStateOf<String?>(null) }
@@ -439,7 +531,7 @@ fun HowToUseScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("BT Classic", "BLE", "USB OTG", "Wi-Fi", "Simulator").forEach { tag ->
+                listOf("OBD-II", "JOBD", "UDS / EV", "Opel ALDL", "J1939", "Moto ISO", "DoIP").forEach { tag ->
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -461,6 +553,68 @@ fun HowToUseScreen(
 
         steps.forEach { step ->
             HowToStepCard(step = step, language = language)
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = kiviText("Supported Vehicles & Required Adapters", "Kendaraan Didukung & Adaptor Wajib"),
+                style = KiviTypography.sectionTitle,
+                color = colors.textPrimary
+            )
+            vehicleGuides.forEach { vg ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(KiviShapes.Medium)
+                        .background(colors.surface)
+                        .border(1.dp, colors.border, KiviShapes.Medium)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = vg.title,
+                            style = KiviTypography.cardTitle,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.activeCapsule)
+                                .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = vg.adapterRequired,
+                                style = KiviTypography.caption.copy(fontSize = 10.sp),
+                                color = colors.accentHighlight,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    Text(
+                        text = vg.protocolBadge,
+                        style = KiviTypography.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.success
+                    )
+                    Text(
+                        text = vg.summary,
+                        style = KiviTypography.caption,
+                        color = colors.textSecondary
+                    )
+                }
+            }
         }
 
         Column(
@@ -771,6 +925,13 @@ private fun HowToIllustrationFrame(
                     surface = colors.surfaceSecondary,
                     border = colors.controlBorder
                 )
+                HowToIllustrationKind.MULTI_PROTOCOL_ADAPTERS -> drawMultiProtocolDiagram(
+                    accent = colors.accent,
+                    highlight = colors.accentHighlight,
+                    success = colors.success,
+                    surface = colors.surfaceSecondary,
+                    border = colors.controlBorder
+                )
                 HowToIllustrationKind.LIVE_DASHBOARD -> drawDashboardDiagram(
                     accent = colors.accent,
                     highlight = colors.accentHighlight,
@@ -815,6 +976,10 @@ private fun HowToIllustrationFrame(
                 HowToIllustrationKind.ADAPTER_CONNECT -> {
                     DiagramChip("ELM327", colors.textSecondary)
                     DiagramChip(localizedText(language, "Paired Link", "Terhubung"), colors.success)
+                }
+                HowToIllustrationKind.MULTI_PROTOCOL_ADAPTERS -> {
+                    DiagramChip("ELM327 / FTDI ALDL / KKL", colors.textSecondary)
+                    DiagramChip("CAN / JOBD / DoIP", colors.accentHighlight)
                 }
                 HowToIllustrationKind.LIVE_DASHBOARD -> {
                     DiagramChip("RPM / ECT / IAT", colors.accentHighlight)
@@ -1038,6 +1203,65 @@ private fun DrawScope.drawAdapterConnectDiagram(
         topLeft = Offset(midX - 14.dp.toPx(), cy - 14.dp.toPx()),
         size = Size(28.dp.toPx(), 28.dp.toPx()),
         style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+    )
+}
+
+private fun DrawScope.drawMultiProtocolDiagram(
+    accent: Color,
+    highlight: Color,
+    success: Color,
+    surface: Color,
+    border: Color
+) {
+    val cy = size.height * 0.44f
+    val cardW = size.width * 0.24f
+    val cardH = 44.dp.toPx()
+    val xs = listOf(size.width * 0.20f, size.width * 0.50f, size.width * 0.80f)
+    val boxColors = listOf(accent, highlight, success)
+
+    xs.forEachIndexed { idx, cx ->
+        drawRoundRect(
+            color = surface,
+            topLeft = Offset(cx - cardW / 2f, cy - cardH / 2f),
+            size = Size(cardW, cardH),
+            cornerRadius = CornerRadius(6.dp.toPx())
+        )
+        drawRoundRect(
+            color = boxColors[idx],
+            topLeft = Offset(cx - cardW / 2f, cy - cardH / 2f),
+            size = Size(cardW, cardH),
+            cornerRadius = CornerRadius(6.dp.toPx()),
+            style = Stroke(width = 1.6.dp.toPx())
+        )
+        val dotY = cy - 6.dp.toPx()
+        for (p in -2..2) {
+            drawCircle(
+                color = if (p == 0) boxColors[idx] else border,
+                radius = 2.2.dp.toPx(),
+                center = Offset(cx + p * 6.dp.toPx(), dotY)
+            )
+        }
+        drawLine(
+            color = boxColors[idx].copy(alpha = 0.7f),
+            start = Offset(cx - cardW * 0.28f, cy + 9.dp.toPx()),
+            end = Offset(cx + cardW * 0.28f, cy + 9.dp.toPx()),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+    drawLine(
+        color = border,
+        start = Offset(xs[0] + cardW / 2f, cy),
+        end = Offset(xs[1] - cardW / 2f, cy),
+        strokeWidth = 1.6.dp.toPx(),
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+    )
+    drawLine(
+        color = border,
+        start = Offset(xs[1] + cardW / 2f, cy),
+        end = Offset(xs[2] - cardW / 2f, cy),
+        strokeWidth = 1.6.dp.toPx(),
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
     )
 }
 

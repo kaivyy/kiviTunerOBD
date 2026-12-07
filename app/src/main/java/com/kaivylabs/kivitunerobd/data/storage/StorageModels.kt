@@ -69,7 +69,25 @@ data class StorageStats(
     val sessionCount: Int = 0,
     val dtcCount: Int = 0,
     val sampleCount: Int = 0,
-    val databaseSizeBytes: Long = 0L
+    val databaseSizeBytes: Long = 0L,
+    val walSizeBytes: Long = 0L,
+    val customProfileCount: Int = 0
+)
+
+data class CustomDefinitionRecord(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val payload: String,
+    val byteSize: Int,
+    val updatedAtMs: Long
+)
+
+data class DatabaseMaintenanceResult(
+    val beforeBytes: Long,
+    val afterBytes: Long,
+    val reclaimedBytes: Long,
+    val prunedSamples: Int = 0
 )
 
 /**
@@ -114,6 +132,11 @@ interface KiviStorageRepository {
     suspend fun loadSessionSamples(sessionId: String, limit: Int = 12_000): List<LiveDataSampleRow>
 
     suspend fun storageStats(): StorageStats
+    suspend fun compactAndOptimize(): DatabaseMaintenanceResult = DatabaseMaintenanceResult(0L, 0L, 0L, 0)
+
+    suspend fun listCustomProfiles(): List<CustomDefinitionRecord> = emptyList()
+    suspend fun upsertCustomProfile(record: CustomDefinitionRecord) {}
+    suspend fun deleteCustomProfile(id: String) {}
 
     fun loadAppSettingSync(key: String): String? = null
     suspend fun loadAppSetting(key: String): String? = loadAppSettingSync(key)

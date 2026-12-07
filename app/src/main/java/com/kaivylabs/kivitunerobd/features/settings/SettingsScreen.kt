@@ -56,12 +56,15 @@ import com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage
 import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.i18n.localizedBadgeLabel
 import com.kaivylabs.kivitunerobd.design.i18n.localizedName
+import com.kaivylabs.kivitunerobd.design.i18n.localizedText
 import com.kaivylabs.kivitunerobd.design.icons.KiviIcons
 import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.navigation.AppRoutes
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,6 +74,8 @@ fun SettingsScreen(
     preferencesStore: UserPreferencesStore,
     storageStats: StorageStats,
     appLanguage: AppLanguage,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    customProfileCount: Int = 0,
     onSelectLanguage: (AppLanguage) -> Unit,
     onOpenSubroute: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -127,29 +132,32 @@ fun SettingsScreen(
             )
             SettingsRowItem(
                 icon = KiviIcons.Usb,
-                title = "USB OTG",
+                title = "USB OTG & Direct Cable",
                 subtitle = kiviText(
-                    "FTDI, CP210x, CH340, PL2303, CDC-ACM USB serial",
-                    "Kabel serial USB FTDI, CP210x, CH340, PL2303, CDC-ACM"
+                    "ELM327 USB + Raw FTDI (Opel Blazer ALDL 8192 / K-Line KKL)",
+                    "ELM327 USB + Raw FTDI (Opel Blazer ALDL 8192 / K-Line KKL)"
                 ),
                 onClick = { onOpenSubroute(AppRoutes.SETTINGS_USB) }
             )
             SettingsRowItem(
                 icon = KiviIcons.Wifi,
-                title = kiviText("Wi-Fi Adapter", "Adaptor Wi-Fi"),
+                title = kiviText("Wi-Fi & DoIP Adapter", "Adaptor Wi-Fi & DoIP"),
                 subtitle = kiviText(
-                    "Local TCP socket (192.168.0.10:35000) bound to Wi-Fi",
-                    "Soket TCP lokal (192.168.0.10:35000) terikat ke jaringan Wi-Fi"
+                    "Wi-Fi TCP (35000) & ISO 13400 DoIP Ethernet (13400)",
+                    "Wi-Fi TCP (35000) & DoIP Ethernet ISO 13400 (13400)"
                 ),
                 onClick = { onOpenSubroute(AppRoutes.SETTINGS_WIFI) }
             )
             SettingsRowItem(
                 icon = KiviIcons.Settings,
-                title = kiviText("ELM327 Protocol", "Protokol ELM327"),
-                subtitle = kiviText(
-                    "Selected: ${preferredProtocol.code} (${preferredProtocol.displayName})",
-                    "Dipilih: ${preferredProtocol.code} (${preferredProtocol.displayName})"
-                ),
+                title = kiviText("Vehicle & Protocol Profile", "Profil Kendaraan & Protokol"),
+                subtitle = buildString {
+                    append(activeProfile.localizedTitle(appLanguage))
+                    if (customProfileCount > 0) {
+                        append(" | $customProfileCount ")
+                        append(localizedText(appLanguage, "custom", "kustom"))
+                    }
+                },
                 onClick = { onOpenSubroute(AppRoutes.SETTINGS_PROTOCOL) }
             )
             SettingsRowItem(
@@ -274,12 +282,13 @@ fun SettingsScreen(
         }
 
         SettingsSectionCard(title = "Data") {
+            val dbSizeKb = String.format(Locale.US, "%.1f KB", storageStats.databaseSizeBytes / 1024.0)
             SettingsRowItem(
                 icon = KiviIcons.FileText,
-                title = kiviText("Storage & CSV Export", "Penyimpanan & Ekspor CSV"),
+                title = kiviText("Storage, Anti-Bloat & CSV", "Penyimpanan, Anti-Bloat & CSV"),
                 subtitle = kiviText(
-                    "${storageStats.sessionCount} sessions | ${storageStats.sampleCount} samples",
-                    "${storageStats.sessionCount} sesi | ${storageStats.sampleCount} sampel"
+                    "$dbSizeKb | ${storageStats.sessionCount} sessions | ${storageStats.sampleCount} samples",
+                    "$dbSizeKb | ${storageStats.sessionCount} sesi | ${storageStats.sampleCount} sampel"
                 ),
                 onClick = { onOpenSubroute(AppRoutes.SETTINGS_STORAGE) }
             )

@@ -104,6 +104,10 @@ fun KiviTunerObdRoot(
     val activeVehicleId by container.activeVehicleId.collectAsStateWithLifecycle()
     val activeVehicle = vehicles.firstOrNull { it.id == activeVehicleId }
     val appLanguage by container.appLanguage.collectAsStateWithLifecycle()
+    val activeProfile by container.activeProfile.collectAsStateWithLifecycle()
+    val customInitString by container.customInitString.collectAsStateWithLifecycle()
+    val customProfiles by container.customProfiles.collectAsStateWithLifecycle()
+    val activeCustomProfile = customProfiles.firstOrNull { it.id == userPreferences.activeCustomProfileId }
 
     val scope = rememberCoroutineScope()
     val preferredProtocol = remember(userPreferences.preferredProtocolCode) {
@@ -207,6 +211,7 @@ fun KiviTunerObdRoot(
                             savedSessionCount = savedSessions.size,
                             isSimulated = isSimulated,
                             activeVehicle = activeVehicle,
+                            activeProfile = activeProfile,
                             unitPreferences = userPreferences.units,
                             widthTier = widthTier,
                             onOpenDtcScan = { openSubroute(AppRoutes.DIAGNOSTICS_DTC) },
@@ -272,6 +277,7 @@ fun KiviTunerObdRoot(
                             diagnosticSnapshot = diagnosticSnapshot,
                             isSimulated = isSimulated,
                             activeVehicle = activeVehicle,
+                            activeProfile = activeProfile,
                             unitPreferences = userPreferences.units,
                             widthTier = widthTier,
                             onOpenVehicle = { navigateToTab(AppDestination.VEHICLE) },
@@ -319,6 +325,8 @@ fun KiviTunerObdRoot(
                             preferencesStore = container.userPreferencesStore,
                             storageStats = storageStats,
                             appLanguage = appLanguage,
+                            activeProfile = activeProfile,
+                            customProfileCount = customProfiles.size,
                             onSelectLanguage = { container.setAppLanguage(it) },
                             onOpenSubroute = ::openSubroute
                         )
@@ -443,8 +451,8 @@ fun KiviTunerObdRoot(
                         VehicleEditorScreen(
                             initial = null,
                             onBack = { navController.popBackStack() },
-                            onSave = { mfr, model, year, engine, vin ->
-                                container.addOrUpdateVehicle(null, mfr, model, year, engine, vin)
+                            onSave = { mfr, model, year, engine, vin, profId ->
+                                container.addOrUpdateVehicle(null, mfr, model, year, engine, vin, profId)
                                 navController.popBackStack()
                             }
                         )
@@ -458,8 +466,8 @@ fun KiviTunerObdRoot(
                         VehicleEditorScreen(
                             initial = existing,
                             onBack = { navController.popBackStack() },
-                            onSave = { mfr, model, year, engine, vin ->
-                                container.addOrUpdateVehicle(existing?.id, mfr, model, year, engine, vin)
+                            onSave = { mfr, model, year, engine, vin, profId ->
+                                container.addOrUpdateVehicle(existing?.id, mfr, model, year, engine, vin, profId)
                                 navController.popBackStack()
                             }
                         )
@@ -487,8 +495,10 @@ fun KiviTunerObdRoot(
                     composable(AppRoutes.SETTINGS_USB) {
                         UsbOtgScreen(
                             connectionCoordinator = container.connectionCoordinator,
-                            onConnect = { target ->
-                                container.connectAdapterAsync(target, preferredProtocol)
+                            activeProfile = activeProfile,
+                            onConnect = { target, profile ->
+                                container.setVehicleProtocolProfile(profile)
+                                container.connectAdapterAsync(target, preferredProtocol, profile)
                             },
                             onDisconnect = { container.disconnectAdapter() },
                             onBack = { navController.popBackStack() }
@@ -497,9 +507,12 @@ fun KiviTunerObdRoot(
                     composable(AppRoutes.SETTINGS_WIFI) {
                         WifiTcpScreen(
                             connectionCoordinator = container.connectionCoordinator,
-                            onConnect = { target ->
-                                container.connectAdapterAsync(target, preferredProtocol)
+                            activeProfile = activeProfile,
+                            onConnect = { target, profile ->
+                                container.setVehicleProtocolProfile(profile)
+                                container.connectAdapterAsync(target, preferredProtocol, profile)
                             },
+                            onDiscoverDoip = { container.discoverDoipVehicles() },
                             onDisconnect = { container.disconnectAdapter() },
                             onBack = { navController.popBackStack() }
                         )
@@ -507,10 +520,29 @@ fun KiviTunerObdRoot(
                     composable(AppRoutes.SETTINGS_PROTOCOL) {
                         ProtocolPickerScreen(
                             selectedCode = preferredProtocol.code,
+                            activeProfile = activeProfile,
+                            customInitString = customInitString,
+                            customProfiles = customProfiles,
+                            activeCustomProfileId = userPreferences.activeCustomProfileId,
                             onSelect = { proto ->
                                 scope.launch {
                                     container.userPreferencesStore.setPreferredProtocolCode(proto.code)
                                 }
+                            },
+                            onSelectVehicleProfile = { profile ->
+                                container.setVehicleProtocolProfile(profile)
+                            },
+                            onSaveCustomInitString = { raw ->
+                                container.setCustomInitString(raw)
+                            },
+                            onImportCustomFile = { fileName, rawText ->
+                                container.importCustomDefinition(fileName, rawText)
+                            },
+                            onSelectCustomProfile = { id ->
+                                container.selectCustomProfile(id)
+                            },
+                            onDeleteCustomProfile = { id ->
+                                container.deleteCustomProfile(id)
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -518,8 +550,11 @@ fun KiviTunerObdRoot(
                     composable(AppRoutes.SETTINGS_DIAGNOSTICS) {
                         ConnectionDiagnosticsScreen(
                             connectionCoordinator = container.connectionCoordinator,
-                            onConnect = { target ->
-                                container.connectAdapterAsync(target, preferredProtocol)
+                            activeProfile = activeProfile,
+                            activeCustomProfileName = activeCustomProfile?.name,
+                            onConnect = { target, profile ->
+                                container.setVehicleProtocolProfile(profile)
+                                container.connectAdapterAsync(target, preferredProtocol, profile)
                             },
                             onDisconnect = { container.disconnectAdapter() },
                             onBack = { navController.popBackStack() }
@@ -546,6 +581,7 @@ fun KiviTunerObdRoot(
                             unitPreferences = userPreferences.units,
                             onSelectRetentionPolicy = { policy -> container.applyRetentionPolicy(policy) },
                             onPruneNow = { policy -> container.pruneHistoryNow(policy) },
+                            onCompactDatabase = { container.compactDatabase() },
                             onExportSessionCsv = { id, units, stream ->
                                 container.exportSessionCsv(id, units, stream)
                             },

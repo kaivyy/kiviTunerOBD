@@ -95,4 +95,39 @@ class TelemetrySessionRecorderTest {
         val totalPersisted = repo.inserted.filter { it.first == "sess-1" }.sumOf { it.second.size }
         assertEquals(15, totalPersisted)
     }
+
+    @Test
+    fun `recorder deduplicates unchanged steady samples within 500ms and bounds pending queue`() = runBlocking {
+        val repo = BatchTestRepo()
+        val recorder = TelemetrySessionRecorder(
+            repository = repo,
+            flushIntervalMs = 60_000L,
+            flushBatchSize = 5_000,
+            clockMs = { 10_000L }
+        )
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        recorder.startRecording("sess-dedup", scope)
+
+        // Identical quantized values within 500ms should deduplicate down to 1 sample, then allow >500ms later.
+        recorder.enqueue(
+            listOf(
+                DecodedPidReading(0x0C, "7E8", 800.001, UnitKind.RPM, 1_000L),
+                DecodedPidReading(0x0C, "7E8", 800.004, UnitKind.RPM, 1_200L),
+                DecodedPidReading(0x0C, "7E8", 800.002, UnitKind.RPM, 1_550L)
+            )
+        )
+        assertEquals(2, recorder.recordingState.value.samplesRecorded)
+
+        // Bursting past MAX_PENDING_SAMPLES caps memory cleanly.
+        val flood = (0 until 2_300).map { i ->
+            DecodedPidReading(0x0D, "7E8", i.toDouble(), UnitKind.SPEED_KMH, 2_000L + i * 10L)
+        }
+        recorder.enqueue(flood)
+        recorder.stopRecording()
+        scope.cancel()
+
+        val persisted = repo.inserted.filter { it.first == "sess-dedup" }.sumOf { it.second.size }
+        assertTrue(persisted <= TelemetrySessionRecorder.MAX_PENDING_SAMPLES)
+    }
 }

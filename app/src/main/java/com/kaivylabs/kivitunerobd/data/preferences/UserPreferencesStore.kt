@@ -37,6 +37,9 @@ class UserPreferencesStore(private val context: Context) {
         val PRESSURE_UNIT = stringPreferencesKey("unit_pressure")
         val DISTANCE_UNIT = stringPreferencesKey("unit_distance")
         val PREFERRED_PROTOCOL = stringPreferencesKey("preferred_protocol")
+        val PROTOCOL_PROFILE_ID = stringPreferencesKey("protocol_profile_id")
+        val CUSTOM_INIT_COMMANDS = stringPreferencesKey("custom_init_commands")
+        val ACTIVE_CUSTOM_PROFILE_ID = stringPreferencesKey("active_custom_profile_id")
         val RETENTION_POLICY = stringPreferencesKey("retention_policy")
         val POLLING_RATE = stringPreferencesKey("polling_rate")
         val MULTI_PID_BATCHING = booleanPreferencesKey("multi_pid_batching")
@@ -62,7 +65,11 @@ class UserPreferencesStore(private val context: Context) {
                     distance = parseEnum(prefs[Keys.DISTANCE_UNIT], DistanceUnit.KM)
                 ),
                 preferredProtocolCode = prefs[Keys.PREFERRED_PROTOCOL]?.firstOrNull() ?: '0',
-                retentionPolicy = DataRetentionPolicy.fromKey(prefs[Keys.RETENTION_POLICY]),
+                protocolProfileId = prefs[Keys.PROTOCOL_PROFILE_ID]?.takeIf { it.isNotBlank() } ?: "OBD2_AUTO",
+                customInitCommands = prefs[Keys.CUSTOM_INIT_COMMANDS].orEmpty(),
+                activeCustomProfileId = prefs[Keys.ACTIVE_CUSTOM_PROFILE_ID]?.takeIf { it.isNotBlank() },
+                retentionPolicy = prefs[Keys.RETENTION_POLICY]?.let { DataRetentionPolicy.fromKey(it) }
+                    ?: DataRetentionPolicy.MAX_50_SESSIONS,
                 pollingRate = PollingRatePreset.fromKey(prefs[Keys.POLLING_RATE]),
                 multiPidBatchingEnabled = prefs[Keys.MULTI_PID_BATCHING] ?: true,
                 pinnedLivePids = decodePidSet(prefs[Keys.PINNED_LIVE_PIDS]),
@@ -92,6 +99,24 @@ class UserPreferencesStore(private val context: Context) {
 
     suspend fun setPreferredProtocolCode(code: Char) {
         context.kiviPreferencesDataStore.edit { it[Keys.PREFERRED_PROTOCOL] = code.toString() }
+    }
+
+    suspend fun setProtocolProfileId(profileId: String) {
+        context.kiviPreferencesDataStore.edit { it[Keys.PROTOCOL_PROFILE_ID] = profileId }
+    }
+
+    suspend fun setCustomInitCommands(commands: String) {
+        context.kiviPreferencesDataStore.edit { it[Keys.CUSTOM_INIT_COMMANDS] = commands }
+    }
+
+    suspend fun setActiveCustomProfileId(profileId: String?) {
+        context.kiviPreferencesDataStore.edit {
+            if (profileId.isNullOrBlank()) {
+                it.remove(Keys.ACTIVE_CUSTOM_PROFILE_ID)
+            } else {
+                it[Keys.ACTIVE_CUSTOM_PROFILE_ID] = profileId
+            }
+        }
     }
 
     suspend fun setRetentionPolicy(policy: DataRetentionPolicy) {

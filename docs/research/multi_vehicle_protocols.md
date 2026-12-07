@@ -1,0 +1,35 @@
+# Multi-Vehicle Diagnostic Protocols & Clean-Room Reference Architecture
+
+This document summarizes international automotive diagnostic standards, academic literature, and open-source protocol ecosystems evaluated during clean-room engineering of **kiviTunerOBD** multi-vehicle support. Zero third-party copyleft source code was copied; all implementations are original Kotlin modules.
+
+## 1. Standards & Academic Protocol Matrix
+
+| Vehicle Category | Standard / Protocol | Physical / Transport Layer | Addressing & Framing | Diagnostic Services & Sensors |
+|---|---|---|---|---|
+| **Passenger Cars (~1996-2020)** | SAE J1979 / EOBD / ISO 15031 | CAN (ISO 15765-4), KWP2000 (ISO 14230), ISO 9141-2, SAE J1850 | 11-bit (`7DF`/`7E8`), 29-bit (`18DAF1xx`), 3-byte legacy header | Modes `01`-`0A`: PIDs, 2-byte J2012 DTCs, Freeze Frame, Readiness, Mode `05`/`06`, Mode `09` |
+| **JDM / JOBD (~2000-2013 Asia)** | JOBD over ISO 9141-2 / ISO 14230 (KWP2000) | K-Line 9600 / 10400 baud via 16-pin connector | Custom `ATIB`, `ATIIA`, `ATSH`, `ATWM` keep-alive, Nissan 1-byte header (`ATBD` workaround) | Enhanced Mode `21xx` local ID blocks + Mode `13`/`18` DTCs |
+| **Modern ICE & Hybrid (OBDonUDS)** | ISO 14229-1 (UDS) + SAE J1979-2 | CAN (ISO 15765-2 DoCAN) / CAN-FD / DoIP | Physical & functional UDS requests, ISO-TP multi-frame | `0x10` Session, `0x22` ReadDataById, `0x19 02` 3-byte DTC+FTB, `0x14` Clear, `0x3E` TesterPresent |
+| **EV / PHEV / ZEV (ZEVonUDS)** | SAE J1979-3 + ISO 14229-1 | CAN / ISO 13400-2 (DoIP Ethernet) | Standard UDS + manufacturer BMS ECU IDs | HV Pack Voltage/Current/Power, SoC, SoH, Pack Temp, Cell Min/Max Voltage, `OBDb` signal sets |
+| **Motorcycles (Euro 5+ & Legacy)** | ISO 19689:2016 (6-pin CAN/K-Line), Pre-Euro 5 KWP2000 | CAN 500 kbps or K-Line (`L9637D` / USB KKL) + 3/4/6-pin breakout | Standard OBD-II/UDS or KWP2000 StartCommunication (`0x81`) | RPM, TPS, ECT, Gear, O2, Read/Clear DTCs |
+| **Commercial / Diesel Heavy-Duty** | SAE J1939-73 | 29-bit CAN (250 / 500 kbps) | Priority + PGN + Source Address (no ISO-TP PCI for single-frame PGNs) | PGNs `61444`, `65262`, `65263`, `65265`, `65270`, `65271`, `DM1` (`65226`) & `DM2` (`65227`) SPN/FMI |
+| **GM OBD-I / Opel Blazer (pre-OBD2)** | GM ALDL 8192 baud | Single-wire 5V/12V UART (Pin M / Pin 9, 8N1) via FTDI USB ALDL cable | Half-duplex echo + length (`len+0x55`) + 2's complement checksum | Mode `01` full ECM telemetry frame (TunerPro `.adx` XML offsets) + 2-digit malfunction masks |
+| **Legacy Direct K-Line** | KWP2000 Direct, VAG KW1281, BMW DS2, Nissan Consult I | FTDI / CP210x KKL USB interface (5-baud or 25ms fast-init break) | Framing checksums / complement byte handshakes (`KW1281`, `0xFF 0xFF 0xEF`) | Direct register/block reads & fault table queries |
+| **Next-Gen Vehicle Networks** | ISO 13400-2 (DoIP) | Automotive Ethernet / Wi-Fi LAN TCP & UDP port `13400` | `0x02 0xFD` DoIP header (`0x0001`/`0x0004` UDP Ident, `0x0005`/`0x0006` Routing, `0x8001` Diag) | Unbounded UDS payload streaming without 4095-byte ISO-TP limits |
+
+## 2. Clean-Room Open-Source & Standards Ecosystem
+
+- **OBDb (`github.com/OBDb`)** (CC BY-SA 4.0): Community JSON (`signalsets/v3/`) mapping UDS PIDs/headers and bit-level scaling formulas across Toyota, Honda, Hyundai, Kia, Ford, BMW, VW, Mazda, Subaru, Mitsubishi, and EVs. Supported via in-app JSON import.
+- **OpenDBC (`commaai/opendbc`)** (MIT): Reference signal definitions and scaling verification.
+- **OVMS**: EV battery / BMS telemetry reference architecture.
+- **GM ALDL & TunerPro `.adx` Ecosystem** (`aldl-py`, `aldl_echo`, `OBD1Scanner`): Reference specs for 8192 baud 2's complement checksum, half-duplex echo cancellation, and `.adx` XML channel layouts.
+- **Legacy K-Line References** (`freediag`, `OBD2_K-line_Reader`, `Keyword-Protocol-2000`, `openconsult`, `LibSSM2`): Physical timing specs (5-baud init vs 25ms fast-init) and block handshakes.
+- **UDS & DoIP References** (`DiagTools` ISO 14229 / ISO 13400-2, `python-udsoncan`, SAE J1979-2/3 specs): Session control, negative response code handling, and DoIP TCP/UDP framing.
+- **Safety Boundaries (UNECE R155/R156 & ISO/SAE 21434 awareness)**: `kiviTunerOBD` restricts UDS, JOBD, J1939, DoIP, and ALDL paths strictly to **non-destructive read/clear diagnostics** (zero ECU flash programming, zero seed-key brute-forcing, and zero actuator/routine writes without explicit protocol safety).
+
+## 3. Hardware Adapter Compatibility Summary
+
+| Adapter Category | Works With | Limitations |
+|---|---|---|
+| **ELM327 v1.5 (PIC18F25K80) / STN / OBDLink** | OBD-II, EOBD, JOBD K-Line (`ATIB`/`ATIIA`/`ATSH`), UDS, EV CAN, J1939, Euro 5 Moto | Cannot speak 8192 baud non-OBD GM ALDL; low-cost v2.1 clones often drop K-Line timing |
+| **USB FTDI ALDL / KKL 409.1 Cable** | Opel Blazer GM ALDL (8192 baud), Direct K-Line (`KW1281`, `DS2`, `Consult I`, pre-Euro 5 Moto) | Requires Android USB OTG Host + vehicle-specific pin breakout (12-pin ALDL / 14-pin Consult / 3-6 pin Moto) |
+| **Ethernet USB-C / ENET / Vehicle Wi-Fi LAN** | Modern DoIP vehicles (`ISO 13400-2`, TCP/UDP `13400`) | Vehicle gateway must expose DoIP interface on LAN |

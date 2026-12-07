@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kaivylabs.kivitunerobd.core.model.UnitPreferences
 import com.kaivylabs.kivitunerobd.data.storage.DataRetentionPolicy
+import com.kaivylabs.kivitunerobd.data.storage.DatabaseMaintenanceResult
 import com.kaivylabs.kivitunerobd.data.storage.DiagnosticSessionSummary
 import com.kaivylabs.kivitunerobd.data.storage.PlaybackFrame
 import com.kaivylabs.kivitunerobd.data.storage.RecordedDtcEntry
@@ -652,6 +653,7 @@ fun StorageManagementScreen(
     unitPreferences: UnitPreferences,
     onSelectRetentionPolicy: suspend (DataRetentionPolicy) -> Int,
     onPruneNow: suspend (DataRetentionPolicy) -> Int,
+    onCompactDatabase: suspend () -> DatabaseMaintenanceResult = { DatabaseMaintenanceResult(0L, 0L, 0L, 0) },
     onExportSessionCsv: suspend (String, UnitPreferences, OutputStream) -> Int,
     onClearAllHistory: () -> Unit,
     onBack: () -> Unit,
@@ -708,14 +710,22 @@ fun StorageManagementScreen(
         ) {
             Text(
                 kiviText(
-                    "SQLite Footprint: ${formatBytes(stats.databaseSizeBytes)}",
-                    "Ukuran SQLite: ${formatBytes(stats.databaseSizeBytes)}"
+                    "SQLite Footprint: ${formatBytes(stats.databaseSizeBytes)} (WAL: ${formatBytes(stats.walSizeBytes)})",
+                    "Ukuran SQLite: ${formatBytes(stats.databaseSizeBytes)} (WAL: ${formatBytes(stats.walSizeBytes)})"
                 ),
                 style = KiviTypography.cardTitle,
                 color = colors.textPrimary
             )
             Text(
-                kiviText("Saved Vehicles: ${stats.vehicleCount}", "Kendaraan Tersimpan: ${stats.vehicleCount}"),
+                kiviText(
+                    "Anti-Bloat Active: Incremental Vacuum + 4 MB WAL Cap + 500ms Sample Dedup",
+                    "Anti-Bloat Aktif: Incremental Vacuum + Batas WAL 4 MB + Dedup Sampel 500ms"
+                ),
+                style = KiviTypography.caption,
+                color = colors.success
+            )
+            Text(
+                kiviText("Saved Vehicles: ${stats.vehicleCount} | Custom Profiles: ${stats.customProfileCount}", "Kendaraan Tersimpan: ${stats.vehicleCount} | Profil Kustom: ${stats.customProfileCount}"),
                 style = KiviTypography.caption,
                 color = colors.textSecondary
             )
@@ -735,6 +745,21 @@ fun StorageManagementScreen(
                 color = colors.textSecondary
             )
         }
+
+        KiviPrimaryButton(
+            text = kiviText("Compact & Optimize SQLite Now", "Padatkan & Optimalkan SQLite"),
+            onClick = {
+                scope.launch {
+                    val res = onCompactDatabase()
+                    statusText = localizedText(
+                        language,
+                        "Optimized SQLite: ${formatBytes(res.beforeBytes)} -> ${formatBytes(res.afterBytes)} (Reclaimed ${formatBytes(res.reclaimedBytes)}).",
+                        "SQLite dioptimalkan: ${formatBytes(res.beforeBytes)} -> ${formatBytes(res.afterBytes)} (Dihemat ${formatBytes(res.reclaimedBytes)})."
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
 
         statusText?.let { msg ->
             Text(msg, style = KiviTypography.caption, color = colors.accentHighlight)

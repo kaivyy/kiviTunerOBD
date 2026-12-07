@@ -44,8 +44,10 @@ import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.obd.LiveTelemetrySnapshot
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitConverter
 import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitKind
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.navigation.WindowWidthTier
 import kotlinx.coroutines.delay
 
@@ -56,6 +58,7 @@ fun DashboardScreen(
     diagnosticSnapshot: DiagnosticSnapshot,
     isSimulated: Boolean,
     activeVehicle: VehicleProfile?,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
     unitPreferences: UnitPreferences,
     widthTier: WindowWidthTier,
     onOpenVehicle: () -> Unit,
@@ -146,8 +149,8 @@ fun DashboardScreen(
             HonestStatusBanner(
                 title = kiviText("Adapter not connected", "Adaptor belum terhubung"),
                 message = kiviText(
-                    "Connect an ELM327-compatible adapter in Settings to read live ECU telemetry and diagnostic status.",
-                    "Hubungkan adaptor ELM327 di Pengaturan untuk membaca telemetri ECU dan status diagnostik."
+                    "Active profile: ${activeProfile.localizedTitle(com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage.current)}. Connect an adapter in Settings or test offline in Connection Diagnostics -> Simulator.",
+                    "Profil aktif: ${activeProfile.localizedTitle(com.kaivylabs.kivitunerobd.design.i18n.LocalAppLanguage.current)}. Hubungkan adaptor di Pengaturan atau uji offline lewat Diagnostik Koneksi -> Simulator."
                 ),
                 actionLabel = kiviText("Open Adapter Settings", "Buka Pengaturan Adaptor"),
                 onAction = onOpenAdapterSettings
@@ -262,11 +265,77 @@ fun DashboardScreen(
             )
         }
 
+        ExtendedProtocolDashboardRow(
+            liveSnapshot = liveSnapshot,
+            nowMs = nowMs,
+            unitPreferences = unitPreferences,
+            isCompact = widthTier == WindowWidthTier.COMPACT
+        )
+
         Spacer(
             modifier = Modifier
                 .navigationBarsPadding()
                 .height(92.dp)
         )
+    }
+}
+
+@Composable
+private fun ExtendedProtocolDashboardRow(
+    liveSnapshot: LiveTelemetrySnapshot,
+    nowMs: Long,
+    unitPreferences: UnitPreferences,
+    isCompact: Boolean
+) {
+    val extendedPids = remember {
+        listOf(
+            Triple(PidCatalog.EXT_EV_SOC, "HV SOC", "%"),
+            Triple(PidCatalog.EXT_EV_PACK_VOLTAGE, "HV VOLT", "V"),
+            Triple(PidCatalog.EXT_EV_PACK_CURRENT, "HV AMP", "A"),
+            Triple(PidCatalog.EXT_EV_PACK_POWER, "HV KW", "kW"),
+            Triple(PidCatalog.EXT_ALDL_IAC_STEPS, "IAC", "steps"),
+            Triple(PidCatalog.EXT_ALDL_INJ_PW_MS, "INJ PW", "ms"),
+            Triple(PidCatalog.EXT_J1939_OIL_PRESSURE, "OIL P", "kPa"),
+            Triple(PidCatalog.EXT_J1939_BOOST_PRESSURE, "BOOST", "kPa")
+        )
+    }
+    val activeCards = extendedPids.mapNotNull { (pid, shortLabel, fallbackUnit) ->
+        if (pid !in liveSnapshot.supportedPids && pid !in liveSnapshot.latestReadings) return@mapNotNull null
+        val tv = liveSnapshot.telemetryValueFor(pid, nowMs, unitPreferences)
+        if (tv is TelemetryValue.Unsupported) return@mapNotNull null
+        Triple(pid, shortLabel to fallbackUnit, tv)
+    }
+    if (activeCards.isEmpty()) return
+
+    val colors = KiviTheme.colors
+    Text(
+        text = kiviText("Extended Protocol Channels", "Kanal Protokol Lanjutan"),
+        style = KiviTypography.caption,
+        color = colors.accentHighlight
+    )
+    activeCards.chunked(2).forEach { pair ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            pair.forEach { (pid, labels, value) ->
+                CompactBottomMetricCard(
+                    abbreviation = labels.first,
+                    value = value,
+                    fallbackUnit = labels.second,
+                    decimals = if (pid in setOf(PidCatalog.EXT_EV_SOC, PidCatalog.EXT_EV_PACK_VOLTAGE, PidCatalog.EXT_EV_PACK_CURRENT, PidCatalog.EXT_EV_PACK_POWER)) 1 else 0,
+                    samples = liveSnapshot.historyFor(pid, unitPreferences),
+                    icon = KiviIcons.Activity,
+                    centered = isCompact,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (pair.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
     }
 }
 

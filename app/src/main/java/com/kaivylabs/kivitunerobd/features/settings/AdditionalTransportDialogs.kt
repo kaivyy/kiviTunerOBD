@@ -45,6 +45,9 @@ import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.AdapterInitReport
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.DoipVehicleAnnouncement
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolTransportMode
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.transport.ConnectionCoordinator
 import com.kaivylabs.kivitunerobd.transport.ConnectionTarget
 import com.kaivylabs.kivitunerobd.transport.usb.UsbOtgScanner
@@ -57,7 +60,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun UsbOtgScreen(
     connectionCoordinator: ConnectionCoordinator,
-    onConnect: (ConnectionTarget) -> Deferred<ObdOutcome<AdapterInitReport>>,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    onConnect: (ConnectionTarget, VehicleProtocolProfile) -> Deferred<ObdOutcome<AdapterInitReport>>,
     onDisconnect: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -70,13 +74,26 @@ fun UsbOtgScreen(
 
     val connectionState by connectionCoordinator.connectionState.collectAsStateWithLifecycle()
     var devices by remember { mutableStateOf(scanner.scanDevices()) }
-    var selectedBaud by remember { mutableStateOf<Int?>(null) }
+    val initialRawMode = activeProfile.transportMode == ProtocolTransportMode.RAW_USB_ALDL ||
+        activeProfile.transportMode == ProtocolTransportMode.RAW_USB_KLINE
+    var rawMode by remember(activeProfile) { mutableStateOf(initialRawMode) }
+    var rawProfileChoice by remember(activeProfile) {
+        mutableStateOf(
+            if (activeProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) VehicleProtocolProfile.RAW_KLINE_DIRECT
+            else VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER
+        )
+    }
+    var selectedBaud by remember(activeProfile) {
+        mutableStateOf(if (initialRawMode) activeProfile.defaultBaud else null)
+    }
     var isBusy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     val baudChoices: List<Pair<String, Int?>> = remember {
         listOf(
             "Auto" to null,
+            "8192 (ALDL)" to 8192,
+            "10400 (K-Line)" to 10400,
             "38400" to 38400,
             "115200" to 115200,
             "500000" to 500000,
@@ -103,10 +120,12 @@ fun UsbOtgScreen(
                 )
                 return@launch
             }
+            val chosenProfile = if (rawMode) rawProfileChoice else activeProfile
+            val effectiveBaud = selectedBaud ?: if (rawMode) chosenProfile.defaultBaud else null
             statusMessage = localizedText(
                 language,
-                "Connecting (${selectedBaud?.toString() ?: "Auto-baud ATI"})...",
-                "Menghubungkan (${selectedBaud?.toString() ?: "Auto-baud ATI"})..."
+                "Connecting (${effectiveBaud?.toString() ?: "Auto-baud ATI"})...",
+                "Menghubungkan (${effectiveBaud?.toString() ?: "Auto-baud ATI"})..."
             )
             val outcome = onConnect(
                 ConnectionTarget.UsbSerial(
@@ -115,8 +134,11 @@ fun UsbOtgScreen(
                     vendorId = info.vendorId,
                     productId = info.productId,
                     chipFamily = info.chipFamily,
-                    preferredBaud = selectedBaud
-                )
+                    preferredBaud = effectiveBaud,
+                    rawMode = rawMode,
+                    rawProtocol = if (rawMode) rawProfileChoice else null
+                ),
+                chosenProfile
             ).await()
             isBusy = false
             statusMessage = when (outcome) {
@@ -172,6 +194,77 @@ fun UsbOtgScreen(
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        Text(kiviText("USB Protocol Mode", "Mode Protokol USB"), style = KiviTypography.cardTitle, color = colors.textPrimary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                false to kiviText("ELM327 USB", "ELM327 USB"),
+                true to kiviText("Raw FTDI (ALDL / KKL)", "Raw FTDI (ALDL / KKL)")
+            ).forEach { (isRaw, title) ->
+                val active = rawMode == isRaw
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(if (active) colors.activeCapsule else colors.surface)
+                        .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
+                        .clickable(role = Role.RadioButton) {
+                            rawMode = isRaw
+                            selectedBaud = if (isRaw) rawProfileChoice.defaultBaud else null
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = title,
+                        style = KiviTypography.caption,
+                        color = if (active) colors.navActiveText else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (rawMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER to "Opel Blazer ALDL (8192)",
+                    VehicleProtocolProfile.RAW_KLINE_DIRECT to "Direct K-Line (10400)"
+                ).forEach { (prof, title) ->
+                    val active = rawProfileChoice == prof
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(CircleShape)
+                            .background(if (active) colors.activeCapsule else colors.surfaceSecondary)
+                            .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
+                            .clickable(role = Role.RadioButton) {
+                                rawProfileChoice = prof
+                                selectedBaud = prof.defaultBaud
+                            }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = title,
+                            style = KiviTypography.caption,
+                            color = if (active) colors.accentHighlight else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
@@ -253,7 +346,9 @@ fun UsbOtgScreen(
 @Composable
 fun WifiTcpScreen(
     connectionCoordinator: ConnectionCoordinator,
-    onConnect: (ConnectionTarget) -> Deferred<ObdOutcome<AdapterInitReport>>,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    onConnect: (ConnectionTarget, VehicleProtocolProfile) -> Deferred<ObdOutcome<AdapterInitReport>>,
+    onDiscoverDoip: suspend () -> List<DoipVehicleAnnouncement> = { emptyList() },
     onDisconnect: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -263,8 +358,12 @@ fun WifiTcpScreen(
     val language = LocalAppLanguage.current
     val connectionState by connectionCoordinator.connectionState.collectAsStateWithLifecycle()
 
-    var hostInput by remember { mutableStateOf("192.168.0.10") }
-    var portInput by remember { mutableStateOf("35000") }
+    val startDoip = activeProfile == VehicleProtocolProfile.DOIP_ETHERNET_UDS
+    var useDoipMode by remember(activeProfile) { mutableStateOf(startDoip) }
+    var hostInput by remember(startDoip) { mutableStateOf(if (startDoip) "192.168.0.10" else "192.168.0.10") }
+    var portInput by remember(startDoip) { mutableStateOf(if (startDoip) "13400" else "35000") }
+    var ecuLogicalHex by remember { mutableStateOf("1000") }
+    var doipTargets by remember { mutableStateOf<List<DoipVehicleAnnouncement>>(emptyList()) }
     var isBusy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
@@ -286,16 +385,21 @@ fun WifiTcpScreen(
             return
         }
         val (host, port) = validated.getOrThrow()
+        val parsedEcuAddr = ecuLogicalHex.trim().toIntOrNull(16) ?: 0x1000
         scope.launch {
             isBusy = true
             statusMessage = localizedText(
                 language,
-                "Connecting to $host:$port (binding to Wi-Fi network)...",
-                "Menghubungkan ke $host:$port (mengikat jaringan Wi-Fi)..."
+                if (useDoipMode) "Activating DoIP on $host:$port..." else "Connecting to $host:$port (binding to Wi-Fi network)...",
+                if (useDoipMode) "Mengaktifkan DoIP di $host:$port..." else "Menghubungkan ke $host:$port (mengikat jaringan Wi-Fi)..."
             )
-            val outcome = onConnect(
+            val target = if (useDoipMode) {
+                ConnectionTarget.DoipEthernet(host = host, port = port, ecuAddress = parsedEcuAddr)
+            } else {
                 ConnectionTarget.WifiTcp(host = host, port = port)
-            ).await()
+            }
+            val targetProf = if (useDoipMode) VehicleProtocolProfile.DOIP_ETHERNET_UDS else activeProfile
+            val outcome = onConnect(target, targetProf).await()
             isBusy = false
             statusMessage = when (outcome) {
                 is ObdOutcome.Success -> localizedText(
@@ -318,15 +422,15 @@ fun WifiTcpScreen(
     }
 
     KiviSubpageScaffold(
-        title = kiviText("Wi-Fi TCP Adapter", "Adaptor Wi-Fi TCP"),
+        title = kiviText("Wi-Fi & DoIP Adapter", "Adaptor Wi-Fi & DoIP"),
         subtitle = "Status: ${connectionState.localizedBadgeLabel(language)}",
         onBack = onBack,
         modifier = modifier
     ) {
         Text(
             text = kiviText(
-                "Join the adapter's Wi-Fi AP in Android settings first. Sockets bind directly to Android's active Wi-Fi interface even when cellular mobile data is enabled.",
-                "Hubungkan ponsel ke Wi-Fi adaptor di pengaturan Android dahulu. Soket langsung terikat ke Wi-Fi aktif meski data seluler menyala."
+                "Join the adapter Wi-Fi AP or vehicle ENET LAN first. Sockets bind directly to active Wi-Fi even with cellular data on.",
+                "Hubungkan HP ke Wi-Fi adaptor atau LAN ENET mobil dahulu. Soket langsung terikat ke Wi-Fi aktif."
             ),
             style = KiviTypography.body,
             color = colors.textSecondary
@@ -334,18 +438,93 @@ fun WifiTcpScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            WifiEndpointValidator.presets.forEach { preset ->
+            listOf(
+                false to "ELM327 Wi-Fi (35000)",
+                true to "DoIP Ethernet (13400)"
+            ).forEach { (isDoip, label) ->
+                val active = useDoipMode == isDoip
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(if (active) colors.activeCapsule else colors.surface)
+                        .border(1.dp, if (active) colors.accent else colors.border, CircleShape)
+                        .clickable(role = Role.RadioButton) {
+                            useDoipMode = isDoip
+                            portInput = if (isDoip) "13400" else "35000"
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = KiviTypography.caption,
+                        color = if (active) colors.navActiveText else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        if (useDoipMode) {
+            KiviSecondaryButton(
+                text = kiviText("Discover DoIP Vehicles (UDP 13400)", "Pindai Kendaraan DoIP (UDP 13400)"),
+                onClick = {
+                    scope.launch {
+                        isBusy = true
+                        statusMessage = localizedText(language, "Broadcasting DoIP UDP 13400...", "Memindai broadcast DoIP UDP 13400...")
+                        doipTargets = onDiscoverDoip()
+                        isBusy = false
+                        statusMessage = if (doipTargets.isEmpty()) {
+                            localizedText(language, "No DoIP gateways responded on LAN.", "Tidak ada gateway DoIP merespons di jaringan.")
+                        } else {
+                            localizedText(language, "Found ${doipTargets.size} DoIP vehicle(s).", "Ditemukan ${doipTargets.size} kendaraan DoIP.")
+                        }
+                    }
+                },
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            )
+            doipTargets.forEach { ann ->
                 KiviSecondaryButton(
-                    text = "${preset.host}:${preset.port}",
+                    text = "${ann.hostAddress}: LA 0x${ann.logicalAddress.toString(16).uppercase()} (${ann.vin ?: ann.eidHex})",
                     onClick = {
-                        hostInput = preset.host
-                        portInput = preset.port.toString()
+                        hostInput = ann.hostAddress
+                        portInput = "13400"
+                        ecuLogicalHex = ann.logicalAddress.toString(16).uppercase().padStart(4, '0')
                     },
-                    enabled = !isBusy,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
+            }
+            OutlinedTextField(
+                value = ecuLogicalHex,
+                onValueChange = { ecuLogicalHex = it.filter { ch -> ch.isDigit() || ch.uppercaseChar() in 'A'..'F' }.take(4) },
+                label = { Text(kiviText("ECU Logical Address (Hex)", "Alamat Logis ECU (Hex)"), maxLines = 1) },
+                singleLine = true,
+                colors = fieldColors,
+                shape = KiviShapes.Small,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                WifiEndpointValidator.presets.forEach { preset ->
+                    KiviSecondaryButton(
+                        text = "${preset.host}:${preset.port}",
+                        onClick = {
+                            hostInput = preset.host
+                            portInput = preset.port.toString()
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 

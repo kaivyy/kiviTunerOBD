@@ -68,4 +68,6 @@ fun PidCategory.localizedName(language: AppLanguage): String = when (this) {
     PidCategory.ELECTRICAL -> localizedText(language, "Electrical", "Listrik")
     PidCategory.EMISSIONS -> localizedText(language, "Emissions", "Emisi")
     PidCategory.COUNTERS -> localizedText(language, "Counters", "Penghitung")
+    PidCategory.EV_BATTERY -> localizedText(language, "EV / Battery", "EV / Baterai")
+    PidCategory.OEM_ENHANCED -> localizedText(language, "OEM / Extended", "OEM / Lanjutan")
 }

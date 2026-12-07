@@ -314,13 +314,13 @@ object IsoTpReassembler {
     private fun isLegacyHeader(bytes: List<Int>): Boolean {
         val b0 = bytes[0]
         val b1 = bytes[1]
-        // J1850 PWM (41 6B), J1850 VPW / ISO 9141-2 (48 6B), KWP2000 (8x F1 / Cx F1),
+        // J1850 PWM (41 6B), J1850 VPW / ISO 9141-2 (48 6B),
+        // ISO 14230-2 KWP2000 physical (80..BF F1) & functional (C0..FF F1) frames supporting 0..63 byte lengths,
         // or ISO frames addressed to tester 0xF1 carrying an OBD response SID.
         val isObdResponsePayload = bytes[3] in 0x41..0x4A || bytes[3] == 0x7F
         return (b0 == 0x41 && b1 == 0x6B) ||
             (b0 == 0x48 && b1 == 0x6B) ||
-            ((b0 and 0xF0) == 0x80 && b1 == 0xF1) ||
-            ((b0 and 0xF0) == 0xC0 && b1 == 0xF1) ||
+            ((b0 and 0x80) != 0 && b1 == 0xF1) ||
             (b1 == 0xF1 && b0 !in 0x41..0x4A && isObdResponsePayload)
     }
 

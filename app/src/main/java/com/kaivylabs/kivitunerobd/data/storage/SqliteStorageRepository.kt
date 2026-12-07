@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import com.kaivylabs.kivitunerobd.core.model.VehicleProfile
 import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcRecord
 import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcStatus
@@ -24,7 +25,7 @@ class SqliteStorageRepository(
         db.rawQuery(
             """
             SELECT id, manufacturer, model, model_year, engine_info, vin, protocol,
-                   calibration_id, cvn, supported_pid_count
+                   calibration_id, cvn, supported_pid_count, protocol_profile, custom_profile_id
             FROM vehicles
             ORDER BY updated_at DESC
             """.trimIndent(),
@@ -41,7 +42,9 @@ class SqliteStorageRepository(
                     protocol = c.getStringOrNull(6),
                     calibrationId = c.getStringOrNull(7),
                     cvn = c.getStringOrNull(8),
-                    supportedPidCount = c.getIntOrNull(9)
+                    supportedPidCount = c.getIntOrNull(9),
+                    protocolProfileId = c.getStringOrNull(10),
+                    customProfileId = c.getStringOrNull(11)
                 )
             }
         }
@@ -80,6 +83,16 @@ class SqliteStorageRepository(
             } else {
                 putNull("supported_pid_count")
             }
+            if (profile.protocolProfileId != null) {
+                put("protocol_profile", profile.protocolProfileId)
+            } else {
+                putNull("protocol_profile")
+            }
+            if (profile.customProfileId != null) {
+                put("custom_profile_id", profile.customProfileId)
+            } else {
+                putNull("custom_profile_id")
+            }
             put("is_active", if (wasActive) 1 else 0)
             put("updated_at", System.currentTimeMillis())
         }
@@ -88,15 +101,11 @@ class SqliteStorageRepository(
 
     override suspend fun setActiveVehicle(vehicleId: String?): Unit = withContext(Dispatchers.IO) {
         val db = helper.writableDatabase
-        db.beginTransactionNonExclusive()
-        try {
-            db.execSQL("UPDATE vehicles SET is_active = 0 WHERE is_active = 1")
+        db.transaction(exclusive = false) {
+            execSQL("UPDATE vehicles SET is_active = 0 WHERE is_active = 1")
             if (vehicleId != null) {
-                db.execSQL("UPDATE vehicles SET is_active = 1 WHERE id = ?", arrayOf(vehicleId))
+                execSQL("UPDATE vehicles SET is_active = 1 WHERE id = ?", arrayOf(vehicleId))
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -116,11 +125,18 @@ class SqliteStorageRepository(
                 if (record.lastProtocol != null) put("last_protocol", record.lastProtocol) else putNull("last_protocol")
                 put("last_connected_ms", record.lastConnectedMs)
             }
-            helper.writableDatabase.insertWithOnConflict(
+            val db = helper.writableDatabase
+            db.insertWithOnConflict(
                 "adapter_profiles",
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE
+            )
+            // Keep adapter history compact (latest 25 entries).
+            db.delete(
+                "adapter_profiles",
+                "id NOT IN (SELECT id FROM adapter_profiles ORDER BY last_connected_ms DESC LIMIT ?)",
+                arrayOf(MAX_ADAPTER_HISTORY.toString())
             )
         }
 
@@ -234,10 +250,12 @@ class SqliteStorageRepository(
 
     override suspend fun finishSession(sessionId: String, endedAtMs: Long): Unit =
         withContext(Dispatchers.IO) {
+            val db = helper.writableDatabase
             val values = ContentValues().apply {
                 put("ended_at", endedAtMs)
             }
-            helper.writableDatabase.update("diagnostic_sessions", values, "id = ?", arrayOf(sessionId))
+            db.update("diagnostic_sessions", values, "id = ?", arrayOf(sessionId))
+            helper.reclaimSpace(db, fullVacuum = false)
         }
 
     override suspend fun listSessions(limit: Int): List<DiagnosticSessionSummary> =
@@ -281,7 +299,9 @@ class SqliteStorageRepository(
         }
 
     override suspend fun deleteSession(sessionId: String): Unit = withContext(Dispatchers.IO) {
-        helper.writableDatabase.delete("diagnostic_sessions", "id = ?", arrayOf(sessionId))
+        val db = helper.writableDatabase
+        db.delete("diagnostic_sessions", "id = ?", arrayOf(sessionId))
+        helper.reclaimSpace(db, fullVacuum = false)
     }
 
     override suspend fun pruneByPolicy(policy: DataRetentionPolicy, nowMs: Long): Int =
@@ -289,7 +309,7 @@ class SqliteStorageRepository(
             val db = helper.writableDatabase
             val maxAge = policy.maxAgeMs
             val maxCount = policy.maxSessions
-            when {
+            val deleted = when {
                 maxAge != null -> {
                     val cutoff = nowMs - maxAge
                     db.delete("diagnostic_sessions", "started_at < ?", arrayOf(cutoff.toString()))
@@ -303,46 +323,50 @@ class SqliteStorageRepository(
                 }
                 else -> 0
             }
+            if (deleted > 0) {
+                helper.reclaimSpace(db, fullVacuum = false)
+            }
+            deleted
         }
 
     override suspend fun clearAllHistory(): Unit = withContext(Dispatchers.IO) {
-        helper.writableDatabase.delete("diagnostic_sessions", null, null)
+        val db = helper.writableDatabase
+        db.delete("diagnostic_sessions", null, null)
+        helper.reclaimSpace(db, fullVacuum = true)
     }
 
     override suspend fun replaceSessionDtcs(sessionId: String, dtcs: List<DtcRecord>): Unit =
         withContext(Dispatchers.IO) {
             val db = helper.writableDatabase
-            db.beginTransactionNonExclusive()
             try {
-                db.delete("dtc_history", "session_id = ?", arrayOf(sessionId))
-                if (dtcs.isNotEmpty()) {
-                    val stmt = db.compileStatement(
-                        """
-                        INSERT INTO dtc_history
-                        (session_id, code, status, ecu_address, subsystem, description, recorded_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """.trimIndent()
-                    )
-                    stmt.use { s ->
-                        for (dtc in dtcs) {
-                            s.clearBindings()
-                            s.bindString(1, sessionId)
-                            s.bindString(2, dtc.code)
-                            s.bindString(3, dtc.status.name)
-                            s.bindString(4, dtc.ecuAddress)
-                            s.bindString(5, dtc.subsystem)
-                            val desc = dtc.description
-                            if (desc != null) s.bindString(6, desc) else s.bindNull(6)
-                            s.bindLong(7, dtc.timestampMs)
-                            s.executeInsert()
+                db.transaction(exclusive = false) {
+                    delete("dtc_history", "session_id = ?", arrayOf(sessionId))
+                    if (dtcs.isNotEmpty()) {
+                        val stmt = compileStatement(
+                            """
+                            INSERT INTO dtc_history
+                            (session_id, code, status, ecu_address, subsystem, description, recorded_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """.trimIndent()
+                        )
+                        stmt.use { s ->
+                            for (dtc in dtcs) {
+                                s.clearBindings()
+                                s.bindString(1, sessionId)
+                                s.bindString(2, dtc.code)
+                                s.bindString(3, dtc.status.name)
+                                s.bindString(4, dtc.ecuAddress)
+                                s.bindString(5, dtc.subsystem)
+                                val desc = dtc.description
+                                if (desc != null) s.bindString(6, desc) else s.bindNull(6)
+                                s.bindLong(7, dtc.timestampMs)
+                                s.executeInsert()
+                            }
                         }
                     }
                 }
-                db.setTransactionSuccessful()
             } catch (_: SQLiteConstraintException) {
                 // Session was deleted/pruned concurrently.
-            } finally {
-                db.endTransaction()
             }
         }
 
@@ -380,31 +404,44 @@ class SqliteStorageRepository(
     ): Unit = withContext(Dispatchers.IO) {
         if (samples.isEmpty()) return@withContext
         val db = helper.writableDatabase
-        db.beginTransactionNonExclusive()
         try {
-            val stmt = db.compileStatement(
-                """
-                INSERT INTO live_data_logs
-                (session_id, timestamp_ms, pid, ecu_address, raw_value)
-                VALUES (?, ?, ?, ?, ?)
-                """.trimIndent()
-            )
-            stmt.use { s ->
-                for (sample in samples) {
-                    s.clearBindings()
-                    s.bindString(1, sessionId)
-                    s.bindLong(2, sample.timestampMs)
-                    s.bindLong(3, sample.pid.toLong())
-                    s.bindString(4, sample.ecuAddress)
-                    s.bindDouble(5, sample.rawValue)
-                    s.executeInsert()
+            db.transaction(exclusive = false) {
+                val stmt = compileStatement(
+                    """
+                    INSERT INTO live_data_logs
+                    (session_id, timestamp_ms, pid, ecu_address, raw_value)
+                    VALUES (?, ?, ?, ?, ?)
+                    """.trimIndent()
+                )
+                stmt.use { s ->
+                    for (sample in samples) {
+                        s.clearBindings()
+                        s.bindString(1, sessionId)
+                        s.bindLong(2, sample.timestampMs)
+                        s.bindLong(3, sample.pid.toLong())
+                        s.bindString(4, sample.ecuAddress)
+                        s.bindDouble(5, sample.rawValue)
+                        s.executeInsert()
+                    }
+                }
+                val sessionTotal = rawQuery(
+                    "SELECT COUNT(*) FROM live_data_logs WHERE session_id = ?",
+                    arrayOf(sessionId)
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                if (sessionTotal > MAX_SAMPLES_PER_SESSION) {
+                    val excess = sessionTotal - MAX_SAMPLES_PER_SESSION
+                    execSQL(
+                        """
+                        DELETE FROM live_data_logs WHERE id IN (
+                            SELECT id FROM live_data_logs WHERE session_id = ? ORDER BY id ASC LIMIT ?
+                        )
+                        """.trimIndent(),
+                        arrayOf<Any>(sessionId, excess)
+                    )
                 }
             }
-            db.setTransactionSuccessful()
         } catch (_: SQLiteConstraintException) {
             // Session was removed before pending flush ran.
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -494,13 +531,82 @@ class SqliteStorageRepository(
         val sessions = countTable(db, "diagnostic_sessions")
         val dtcs = countTable(db, "dtc_history")
         val samples = countTable(db, "live_data_logs")
+        val customProfiles = countTable(db, "custom_profiles")
+        val breakdown = helper.databaseBreakdownBytes()
         StorageStats(
             vehicleCount = vehicles,
             sessionCount = sessions,
             dtcCount = dtcs,
             sampleCount = samples,
-            databaseSizeBytes = helper.databaseSizeBytes()
+            databaseSizeBytes = breakdown.totalBytes,
+            walSizeBytes = breakdown.walBytes,
+            customProfileCount = customProfiles
         )
+    }
+
+    override suspend fun compactAndOptimize(): DatabaseMaintenanceResult = withContext(Dispatchers.IO) {
+        val db = helper.writableDatabase
+        val before = helper.databaseBreakdownBytes().totalBytes
+        helper.reclaimSpace(db, fullVacuum = true)
+        val after = helper.databaseBreakdownBytes().totalBytes
+        DatabaseMaintenanceResult(
+            beforeBytes = before,
+            afterBytes = after,
+            reclaimedBytes = (before - after).coerceAtLeast(0L),
+            prunedSamples = 0
+        )
+    }
+
+    override suspend fun listCustomProfiles(): List<CustomDefinitionRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<CustomDefinitionRecord>()
+        helper.readableDatabase.rawQuery(
+            """
+            SELECT id, name, kind, payload, byte_size, updated_at
+            FROM custom_profiles
+            ORDER BY updated_at DESC
+            LIMIT 32
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += CustomDefinitionRecord(
+                    id = c.getString(0),
+                    name = c.getString(1),
+                    kind = c.getString(2),
+                    payload = c.getString(3),
+                    byteSize = c.getInt(4),
+                    updatedAtMs = c.getLong(5)
+                )
+            }
+        }
+        out
+    }
+
+    override suspend fun upsertCustomProfile(record: CustomDefinitionRecord): Unit = withContext(Dispatchers.IO) {
+        require(record.payload.toByteArray(Charsets.UTF_8).size <= MAX_CUSTOM_PROFILE_BYTES) {
+            "Profile exceeds 512 KB storage cap."
+        }
+        val db = helper.writableDatabase
+        val values = ContentValues().apply {
+            put("id", record.id)
+            put("name", record.name.take(80))
+            put("kind", record.kind)
+            put("payload", record.payload)
+            put("byte_size", record.byteSize)
+            put("updated_at", record.updatedAtMs)
+        }
+        db.insertWithOnConflict("custom_profiles", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        db.delete(
+            "custom_profiles",
+            "id NOT IN (SELECT id FROM custom_profiles ORDER BY updated_at DESC LIMIT ?)",
+            arrayOf(MAX_CUSTOM_PROFILES.toString())
+        )
+    }
+
+    override suspend fun deleteCustomProfile(id: String): Unit = withContext(Dispatchers.IO) {
+        val db = helper.writableDatabase
+        db.delete("custom_profiles", "id = ?", arrayOf(id))
+        helper.reclaimSpace(db, fullVacuum = false)
     }
 
     override fun loadAppSettingSync(key: String): String? {
@@ -562,4 +668,11 @@ class SqliteStorageRepository(
 
     private fun Cursor.getBooleanOrNull(index: Int): Boolean? =
         if (isNull(index)) null else getInt(index) != 0
+
+    private companion object {
+        const val MAX_ADAPTER_HISTORY = 25
+        const val MAX_SAMPLES_PER_SESSION = 25_000
+        const val MAX_CUSTOM_PROFILES = 32
+        const val MAX_CUSTOM_PROFILE_BYTES = 512 * 1024
+    }
 }

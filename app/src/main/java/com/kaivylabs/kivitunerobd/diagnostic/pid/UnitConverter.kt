@@ -12,7 +12,9 @@ enum class PidCategory {
     AIR_FUEL,
     ELECTRICAL,
     EMISSIONS,
-    COUNTERS
+    COUNTERS,
+    EV_BATTERY,
+    OEM_ENHANCED
 }
 
 enum class UnitKind {
@@ -32,7 +34,11 @@ enum class UnitKind {
     LAMBDA,
     FUEL_RATE_LH,
     TORQUE_NM,
-    CURRENT_MA
+    CURRENT_MA,
+    CURRENT_A,
+    POWER_KW,
+    STEPS,
+    MILLISECONDS
 }
 
 object UnitConverter {
@@ -69,5 +75,9 @@ object UnitConverter {
         UnitKind.FUEL_RATE_LH -> value to "L/h"
         UnitKind.TORQUE_NM -> value to "Nm"
         UnitKind.CURRENT_MA -> value to "mA"
+        UnitKind.CURRENT_A -> value to "A"
+        UnitKind.POWER_KW -> value to "kW"
+        UnitKind.STEPS -> value to "steps"
+        UnitKind.MILLISECONDS -> value to "ms"
     }
 }

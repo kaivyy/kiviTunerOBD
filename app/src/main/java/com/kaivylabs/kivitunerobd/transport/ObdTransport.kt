@@ -6,7 +6,9 @@ enum class TransportType {
     BLUETOOTH_CLASSIC,
     BLE,
     USB_OTG,
+    USB_RAW_SERIAL,
     WIFI_TCP,
+    DOIP_ETHERNET,
     SIMULATOR
 }
 

@@ -159,7 +159,7 @@ class WifiTcpTransport(
         }
     }
 
-    private companion object {
+    internal companion object {
         val nextGeneration = AtomicLong(0L)
 
         fun findActiveWifiNetwork(context: Context): Network? {

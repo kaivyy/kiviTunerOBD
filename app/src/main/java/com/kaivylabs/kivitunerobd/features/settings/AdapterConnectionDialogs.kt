@@ -1,11 +1,15 @@
 package com.kaivylabs.kivitunerobd.features.settings
 
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +17,9 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -27,12 +34,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
 import com.kaivylabs.kivitunerobd.core.result.AppResult
+import com.kaivylabs.kivitunerobd.data.storage.CustomDefinitionRecord
 import com.kaivylabs.kivitunerobd.design.components.KiviDangerButton
+import com.kaivylabs.kivitunerobd.design.components.KiviDangerOutlineButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSecondaryButton
 import com.kaivylabs.kivitunerobd.design.components.KiviSubpageScaffold
@@ -44,6 +55,8 @@ import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
 import com.kaivylabs.kivitunerobd.design.theme.KiviTypography
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolGroup
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.transport.AdapterDevice
 import com.kaivylabs.kivitunerobd.transport.ConnectionCoordinator
 import com.kaivylabs.kivitunerobd.transport.ConnectionTarget
@@ -51,9 +64,11 @@ import com.kaivylabs.kivitunerobd.transport.ble.BleScanner
 import com.kaivylabs.kivitunerobd.transport.bluetooth.BluetoothClassicScanner
 import com.kaivylabs.kivitunerobd.transport.bluetooth.BluetoothPermissions
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatorProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun BluetoothClassicScreen(
@@ -360,7 +375,9 @@ fun BleAdapterScreen(
 @Composable
 fun ConnectionDiagnosticsScreen(
     connectionCoordinator: ConnectionCoordinator,
-    onConnect: (ConnectionTarget) -> Unit,
+    activeProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+    activeCustomProfileName: String? = null,
+    onConnect: (ConnectionTarget, VehicleProtocolProfile) -> Unit,
     onDisconnect: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -435,6 +452,24 @@ fun ConnectionDiagnosticsScreen(
                     style = KiviTypography.cardTitle,
                     color = colors.textPrimary
                 )
+                Text(
+                    kiviText(
+                        "Vehicle Profile: ${activeProfile.localizedTitle(language)}",
+                        "Profil Kendaraan: ${activeProfile.localizedTitle(language)}"
+                    ),
+                    style = KiviTypography.caption,
+                    color = colors.accentHighlight
+                )
+                if (!activeCustomProfileName.isNullOrBlank()) {
+                    Text(
+                        kiviText(
+                            "Active Definition: $activeCustomProfileName",
+                            "Definisi Aktif: $activeCustomProfileName"
+                        ),
+                        style = KiviTypography.caption,
+                        color = colors.textSecondary
+                    )
+                }
                 Text("Firmware: ${report.firmwareId ?: "--"}", style = KiviTypography.caption, color = colors.textPrimary)
                 Text(
                     kiviText(
@@ -588,14 +623,61 @@ fun ConnectionDiagnosticsScreen(
         val simProfiles = listOf(
             SimulatorProfileSpec(
                 profile = SimulatorProfile.CAN11_DUAL_ECU,
+                targetProfile = VehicleProtocolProfile.OBD2_AUTO,
                 title = kiviText("Live Drive Cycle (CAN 11-bit)", "Simulasi Berkendara (CAN 11-bit)"),
                 description = kiviText(
-                    "Recommended demo mode. Dynamic RPM/speed/MAP/MAF/fuel trims across 2 ECUs plus Mode 01-0A data.",
-                    "Mode demo utama. Mensimulasikan RPM/kecepatan/MAP/MAF/BBM dinamis di 2 ECU lengkap dengan diagnostik Mode 01-0A."
+                    "Standard OBD-II demo mode. Dynamic RPM/speed/MAP/MAF/fuel trims across 2 ECUs (Modes 01-0A).",
+                    "Mode demo OBD-II utama. RPM/kecepatan/MAP/MAF/BBM dinamis di 2 ECU lengkap dengan Mode 01-0A."
+                )
+            ),
+            SimulatorProfileSpec(
+                profile = SimulatorProfile.JOBD_TOYOTA_KLINE,
+                targetProfile = VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE,
+                title = kiviText("JOBD Toyota / Daihatsu K-Line", "JOBD Toyota / Daihatsu K-Line"),
+                description = kiviText(
+                    "Simulates Japanese domestic KWP2000 Mode 21xx telemetry & Mode 13 DTCs with custom AT init.",
+                    "Simulasi mobil JOBD Jepang (Avanza/Xenia/Innova lama): init AT khusus, Mode 21xx & DTC Mode 13."
+                )
+            ),
+            SimulatorProfileSpec(
+                profile = SimulatorProfile.UDS_EV_BMS,
+                targetProfile = VehicleProtocolProfile.UDS_EV_ZEVON_UDS,
+                title = kiviText("EV Battery & UDS (ZEVonUDS)", "Baterai EV & UDS (ZEVonUDS)"),
+                description = kiviText(
+                    "Simulates ISO 14229 UDS (0x22/0x19/0x14): HV Pack Voltage, Amps, SoC, SoH, Cell Voltages & 3-byte DTCs.",
+                    "Simulasi mobil listrik UDS ISO 14229: Tegangan/Arus/SoC/SoH/Suhu baterai HV, tegangan sel & DTC 3-byte."
+                )
+            ),
+            SimulatorProfileSpec(
+                profile = SimulatorProfile.GM_ALDL_OPEL_BLAZER,
+                targetProfile = VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER,
+                title = kiviText("Opel Blazer / GM ALDL 8192", "Opel Blazer / GM ALDL 8192 baud"),
+                description = kiviText(
+                    "Simulates 64-byte Delco OBD-I ALDL stream: RPM, ECT, MAP, IAC steps, Injector PW & GM-xx DTCs.",
+                    "Simulasi stream ALDL Opel Blazer 2.2L: RPM, suhu air, MAP, langkah IAC, Injector PW & kode GM-xx."
+                )
+            ),
+            SimulatorProfileSpec(
+                profile = SimulatorProfile.J1939_HEAVY_DUTY,
+                targetProfile = VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY,
+                title = kiviText("Heavy-Duty Truck (SAE J1939)", "Truk & Diesel (SAE J1939)"),
+                description = kiviText(
+                    "Simulates 29-bit J1939 commercial PGNs (RPM, Oil/Boost Pressure, 24V) & DM1/DM2 SPN/FMI faults.",
+                    "Simulasi PGN truk/bus J1939 (RPM, Tekanan Oli/Turbo, 24V) & kode gangguan DM1/DM2 SPN/FMI."
+                )
+            ),
+            SimulatorProfileSpec(
+                profile = SimulatorProfile.DOIP_MODERN_UDS,
+                targetProfile = VehicleProtocolProfile.DOIP_ETHERNET_UDS,
+                title = kiviText("Modern DoIP Ethernet (ISO 13400)", "DoIP Ethernet Modern (ISO 13400)"),
+                description = kiviText(
+                    "Simulates high-speed UDS diagnostics over DoIP with VIN 22F190, SoC, RPM, and 3-byte DTC scanning.",
+                    "Simulasi diagnostik UDS kecepatan tinggi lewat DoIP (VIN 22F190, SoC, RPM & DTC 3-byte)."
                 )
             ),
             SimulatorProfileSpec(
                 profile = SimulatorProfile.CAN29_SINGLE_ECU,
+                targetProfile = VehicleProtocolProfile.OBD2_AUTO,
                 title = "CAN 29-bit (18DAF110)",
                 description = kiviText(
                     "Tests extended 29-bit CAN headers (used by many Honda and European vehicles) and single-ECU ISO-TP.",
@@ -604,6 +686,7 @@ fun ConnectionDiagnosticsScreen(
             ),
             SimulatorProfileSpec(
                 profile = SimulatorProfile.LEGACY_ISO9141,
+                targetProfile = VehicleProtocolProfile.OBD2_AUTO,
                 title = "Legacy ISO 9141-2",
                 description = kiviText(
                     "Tests older pre-2008 K-Line protocol timing, Mode 05 O2 sensor tests, and single-PID polling.",
@@ -612,6 +695,7 @@ fun ConnectionDiagnosticsScreen(
             ),
             SimulatorProfileSpec(
                 profile = SimulatorProfile.LOW_VOLTAGE_PIN16,
+                targetProfile = VehicleProtocolProfile.OBD2_AUTO,
                 title = kiviText("Low Pin-16 Voltage (<9V Failure)", "Tegangan Pin-16 Rendah (<9V Gagal)"),
                 description = kiviText(
                     "Tests low car-battery protection (<9.0V warning) when reading OBD Pin-16 voltage during initialization.",
@@ -620,6 +704,7 @@ fun ConnectionDiagnosticsScreen(
             ),
             SimulatorProfileSpec(
                 profile = SimulatorProfile.CLONE_FAKE_OK,
+                targetProfile = VehicleProtocolProfile.OBD2_AUTO,
                 title = kiviText("Fake-OK Clone Behavior", "Perilaku Kloningan Fake-OK"),
                 description = kiviText(
                     "Simulates cheap ELM327 v2.1 clones that reply OK to unsupported commands; Verify Adapter flags this.",
@@ -628,6 +713,14 @@ fun ConnectionDiagnosticsScreen(
             )
         )
         simProfiles.forEach { item ->
+            val dynamic = item.profile in setOf(
+                SimulatorProfile.CAN11_DUAL_ECU,
+                SimulatorProfile.JOBD_TOYOTA_KLINE,
+                SimulatorProfile.UDS_EV_BMS,
+                SimulatorProfile.GM_ALDL_OPEL_BLAZER,
+                SimulatorProfile.J1939_HEAVY_DUTY,
+                SimulatorProfile.DOIP_MODERN_UDS
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -639,8 +732,9 @@ fun ConnectionDiagnosticsScreen(
                         onConnect(
                             ConnectionTarget.Simulator(
                                 profile = item.profile,
-                                dynamicTelemetry = item.profile == SimulatorProfile.CAN11_DUAL_ECU
-                            )
+                                dynamicTelemetry = dynamic
+                            ),
+                            item.targetProfile
                         )
                     }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -679,62 +773,355 @@ fun ConnectionDiagnosticsScreen(
 @Composable
 fun ProtocolPickerScreen(
     selectedCode: Char,
+    activeProfile: VehicleProtocolProfile,
+    customInitString: String,
+    customProfiles: List<CustomDefinitionRecord>,
+    activeCustomProfileId: String?,
     onSelect: (ObdProtocol) -> Unit,
+    onSelectVehicleProfile: (VehicleProtocolProfile) -> Unit,
+    onSaveCustomInitString: (String) -> Unit,
+    onImportCustomFile: suspend (String, String) -> Result<CustomDefinitionRecord>,
+    onSelectCustomProfile: (String?) -> Unit,
+    onDeleteCustomProfile: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = KiviTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
+
+    var initDraft by remember(customInitString) { mutableStateOf(customInitString) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var showRawElmList by remember { mutableStateOf(false) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.accent,
+        unfocusedBorderColor = colors.controlBorder,
+        focusedLabelColor = colors.accentHighlight,
+        unfocusedLabelColor = colors.textSecondary,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        cursorColor = colors.accentHighlight
+    )
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val readResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val sizeLimit = 512 * 1024
+                        val fileName = queryDisplayName(context, uri) ?: "imported_profile"
+                        val content = context.contentResolver.openInputStream(uri)?.use { stream ->
+                            val bytes = stream.readBytes()
+                            require(bytes.size <= sizeLimit) { "File exceeds 512 KB limit." }
+                            bytes.toString(Charsets.UTF_8)
+                        } ?: error("Unable to read selected file.")
+                        fileName to content
+                    }
+                }
+                readResult.onSuccess { (fileName, text) ->
+                    onImportCustomFile(fileName, text).onSuccess { rec ->
+                        statusMessage = localizedText(
+                            language,
+                            "Imported ${rec.kind} profile: ${rec.name}",
+                            "Berhasil mengimpor profil ${rec.kind}: ${rec.name}"
+                        )
+                    }.onFailure { err ->
+                        statusMessage = localizedText(
+                            language,
+                            "Import error: ${err.message}",
+                            "Gagal impor: ${err.message}"
+                        )
+                    }
+                }.onFailure { err ->
+                    statusMessage = localizedText(
+                        language,
+                        "File read error: ${err.message}",
+                        "Gagal membaca file: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
     KiviSubpageScaffold(
-        title = kiviText("OBD-II Protocol", "Protokol OBD-II"),
-        subtitle = kiviText("Preferred ELM327 ATSPx protocol", "Protokol bawaan ELM327 ATSPx"),
+        title = kiviText("Vehicle & Protocol Profile", "Profil Kendaraan & Protokol"),
+        subtitle = activeProfile.localizedTitle(language),
         onBack = onBack,
         modifier = modifier
     ) {
-        ObdProtocol.entries.forEach { proto ->
-            val active = proto.code == selectedCode
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 52.dp)
-                    .clip(KiviShapes.Small)
-                    .background(if (active) colors.activeCapsule else colors.surface)
-                    .border(
-                        width = 1.dp,
-                        color = if (active) colors.accent else colors.border,
-                        shape = KiviShapes.Small
-                    )
-                    .clickable(role = Role.RadioButton) {
-                        onSelect(proto)
-                        onBack()
+        statusMessage?.let { msg ->
+            Text(msg, style = KiviTypography.caption, color = colors.accentHighlight)
+        }
+
+        ProtocolGroup.entries.forEach { group ->
+            Text(
+                text = group.localizedLabel(language),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            VehicleProtocolProfile.entries.filter { it.group == group }.forEach { profile ->
+                val active = profile == activeProfile
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 64.dp)
+                        .clip(KiviShapes.Small)
+                        .background(if (active) colors.activeCapsule else colors.surface)
+                        .border(1.dp, if (active) colors.accent else colors.border, KiviShapes.Small)
+                        .clickable(role = Role.RadioButton) {
+                            onSelectVehicleProfile(profile)
+                            val proto = ObdProtocol.fromAtdpn(profile.defaultAtProtocolCode.toString())
+                            onSelect(proto)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = profile.localizedTitle(language),
+                                style = KiviTypography.cardTitle,
+                                color = if (active) colors.navActiveText else colors.textPrimary,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceSecondary)
+                                    .border(1.dp, colors.border, CircleShape)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = profile.requiredAdapterBadge(language),
+                                    style = KiviTypography.caption.copy(fontSize = 10.sp),
+                                    color = if (active) colors.accentHighlight else colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        Text(
+                            text = profile.localizedSummary(language),
+                            style = KiviTypography.caption,
+                            color = colors.textSecondary
+                        )
                     }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${proto.code}: ${proto.displayName}",
-                    style = KiviTypography.body,
-                    color = if (active) colors.navActiveText else colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (active) {
+                    if (active) {
+                        Text(
+                            text = kiviText("Active", "Aktif"),
+                            style = KiviTypography.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentHighlight,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(KiviShapes.Small)
+                .background(colors.surface)
+                .border(1.dp, colors.border, KiviShapes.Small)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                kiviText("Custom AT Init Commands (JOBD / Specific ECU)", "Perintah AT Init Kustom (JOBD / ECU Khusus)"),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            OutlinedTextField(
+                value = initDraft,
+                onValueChange = { initDraft = it },
+                label = {
                     Text(
-                        text = kiviText("Active", "Aktif"),
-                        style = KiviTypography.caption,
-                        color = colors.accentHighlight,
+                        kiviText("Comma or newline separated (e.g. ATIB96, ATIIA13, ATSH8113F1)", "Pisahkan koma/baris (mis. ATIB96, ATIIA13, ATSH8113F1)"),
                         maxLines = 1,
-                        softWrap = false
+                        overflow = TextOverflow.Ellipsis
                     )
+                },
+                colors = fieldColors,
+                shape = KiviShapes.Small,
+                modifier = Modifier.fillMaxWidth()
+            )
+            val parsedPreview = remember(initDraft) {
+                VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(initDraft)
+            }
+            if (parsedPreview.isNotEmpty()) {
+                Text(
+                    kiviText(
+                        "Sanitized sequence: ${parsedPreview.joinToString(" -> ")}",
+                        "Urutan tervalidasi: ${parsedPreview.joinToString(" -> ")}"
+                    ),
+                    style = KiviTypography.caption,
+                    color = colors.success
+                )
+            }
+            KiviSecondaryButton(
+                text = kiviText("Save Init String", "Simpan Init String"),
+                onClick = {
+                    onSaveCustomInitString(initDraft)
+                    statusMessage = localizedText(
+                        language,
+                        "Saved ${parsedPreview.size} AT init command(s).",
+                        "Menyimpan ${parsedPreview.size} perintah AT init."
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(KiviShapes.Small)
+                .background(colors.surface)
+                .border(1.dp, colors.border, KiviShapes.Small)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                kiviText("Imported Vehicle Definitions (.adx / OBDb JSON)", "Impor Definisi Kendaraan (.adx / OBDb JSON)"),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            Text(
+                kiviText(
+                    "Load TunerPro .adx files (Opel Blazer / GM ALDL) or OBDb signalsets/v3 .json (Toyota/Hyundai/EV UDS) offline.",
+                    "Muat file .adx TunerPro (Opel Blazer / GM ALDL) atau .json OBDb signalsets/v3 (Toyota/Hyundai/EV UDS) secara offline."
+                ),
+                style = KiviTypography.caption,
+                color = colors.textSecondary
+            )
+            KiviPrimaryButton(
+                text = kiviText("Import .ADX or OBDb .JSON", "Impor File .ADX atau .JSON OBDb"),
+                onClick = { filePickerLauncher.launch(arrayOf("application/json", "text/xml", "application/xml", "*/*")) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            customProfiles.forEach { rec ->
+                val isSelected = rec.id == activeCustomProfileId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(KiviShapes.Small)
+                        .background(if (isSelected) colors.activeCapsule else colors.surfaceSecondary)
+                        .border(1.dp, if (isSelected) colors.accent else colors.border, KiviShapes.Small)
+                        .clickable(role = Role.Button) {
+                            onSelectCustomProfile(if (isSelected) null else rec.id)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${rec.name} (${rec.kind})",
+                            style = KiviTypography.body,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isSelected) {
+                                kiviText("Active in Live Data & Polling", "Aktif di Live Data & Polling")
+                            } else {
+                                kiviText("Tap to activate (${rec.byteSize / 1024} KB)", "Ketuk untuk mengaktifkan (${rec.byteSize / 1024} KB)")
+                            },
+                            style = KiviTypography.caption,
+                            color = if (isSelected) colors.accentHighlight else colors.textSecondary
+                        )
+                    }
+                    KiviDangerOutlineButton(
+                        text = kiviText("Delete", "Hapus"),
+                        onClick = { onDeleteCustomProfile(rec.id) }
+                    )
+                }
+            }
+        }
+
+        KiviSecondaryButton(
+            text = if (showRawElmList) {
+                kiviText("Hide ELM327 ATSPx Overrides", "Sembunyikan Opsi Mentah ATSPx")
+            } else {
+                kiviText("ELM327 ATSPx Protocol Override ($selectedCode)", "Opsi Mentah ELM327 ATSPx ($selectedCode)")
+            },
+            onClick = { showRawElmList = !showRawElmList },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        AnimatedVisibility(visible = showRawElmList) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ObdProtocol.entries.forEach { proto ->
+                    val active = proto.code == selectedCode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(KiviShapes.Small)
+                            .background(if (active) colors.activeCapsule else colors.surface)
+                            .border(
+                                width = 1.dp,
+                                color = if (active) colors.accent else colors.border,
+                                shape = KiviShapes.Small
+                            )
+                            .clickable(role = Role.RadioButton) {
+                                onSelect(proto)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${proto.code}: ${proto.displayName}",
+                            style = KiviTypography.body,
+                            color = if (active) colors.navActiveText else colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (active) {
+                            Text(
+                                text = kiviText("Active", "Aktif"),
+                                style = KiviTypography.caption,
+                                color = colors.accentHighlight,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+private fun queryDisplayName(context: android.content.Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+}
+
 private data class SimulatorProfileSpec(
     val profile: SimulatorProfile,
+    val targetProfile: VehicleProtocolProfile,
     val title: String,
     val description: String
 )

@@ -10,6 +10,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Initializer
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,21 +50,31 @@ class ConnectionCoordinator(
     private val _isSimulatedSession = MutableStateFlow(false)
     val isSimulatedSession: StateFlow<Boolean> = _isSimulatedSession.asStateFlow()
 
+    private val _activeProfile = MutableStateFlow(VehicleProtocolProfile.OBD2_AUTO)
+    val activeProfile: StateFlow<VehicleProtocolProfile> = _activeProfile.asStateFlow()
+
     private var activeTransport: ObdTransport? = null
     private var lastTarget: ConnectionTarget? = null
     private var lastProtocol: ObdProtocol = ObdProtocol.AUTO
+    private var lastVehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO
+    private var lastCustomInitCommands: List<String> = emptyList()
 
     @Volatile
     private var intentionalDisconnect: Boolean = false
 
     suspend fun connect(
         target: ConnectionTarget,
-        preferredProtocol: ObdProtocol = ObdProtocol.AUTO
+        preferredProtocol: ObdProtocol = ObdProtocol.AUTO,
+        vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
+        customInitCommands: List<String> = emptyList()
     ): ObdOutcome<AdapterInitReport> = lifecycleMutex.withLock {
         intentionalDisconnect = false
         lastTarget = target
         lastProtocol = preferredProtocol
-        connectInternal(target, preferredProtocol)
+        lastVehicleProfile = vehicleProfile
+        lastCustomInitCommands = customInitCommands
+        _activeProfile.value = vehicleProfile
+        connectInternal(target, preferredProtocol, vehicleProfile, customInitCommands)
     }
 
     suspend fun disconnect() {
@@ -95,7 +106,7 @@ class ConnectionCoordinator(
             if (attempt > 1) {
                 delay(baseDelayMs * attempt)
             }
-            val result = connectInternal(target, lastProtocol)
+            val result = connectInternal(target, lastProtocol, lastVehicleProfile, lastCustomInitCommands)
             if (result is ObdOutcome.Success) {
                 return@withLock result
             }
@@ -129,7 +140,9 @@ class ConnectionCoordinator(
 
     private suspend fun connectInternal(
         target: ConnectionTarget,
-        preferredProtocol: ObdProtocol
+        preferredProtocol: ObdProtocol,
+        vehicleProfile: VehicleProtocolProfile,
+        customInitCommands: List<String>
     ): ObdOutcome<AdapterInitReport> {
         teardownActiveTransport()
         _activeTarget.value = target
@@ -161,7 +174,9 @@ class ConnectionCoordinator(
             session = session,
             config = ElmInitConfig(
                 preferredProtocol = preferredProtocol,
-                postResetDelayMs = postResetDelayMs
+                postResetDelayMs = postResetDelayMs,
+                vehicleProfile = vehicleProfile,
+                customInitCommands = customInitCommands
             )
         )
 

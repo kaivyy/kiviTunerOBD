@@ -1,6 +1,7 @@
 package com.kaivylabs.kivitunerobd.diagnostic.pid
 
 import com.kaivylabs.kivitunerobd.diagnostic.obd.EcuMessage
+import java.util.concurrent.ConcurrentHashMap
 
 data class PidDefinition(
     val pid: Int,
@@ -12,10 +13,15 @@ data class PidDefinition(
     val decimals: Int = 0,
     val minValue: Double = 0.0,
     val maxValue: Double = 100.0,
+    val customUnitLabel: String? = null,
     val decode: (ByteArray) -> Double
 ) {
     val hexCode: String
-        get() = "01" + pid.toString(16).uppercase().padStart(2, '0')
+        get() = if (pid in 0x00..0xFF) {
+            "01" + pid.toString(16).uppercase().padStart(2, '0')
+        } else {
+            "EXT-" + pid.toString(16).uppercase().padStart(4, '0')
+        }
 }
 
 data class DecodedPidReading(
@@ -621,12 +627,66 @@ object PidCatalog {
             minValue = 0.0,
             maxValue = 429496729.5,
             decode = { b -> u32(b, 0) / 10.0 }
-        )
+        ),
+        // EV / ZEVonUDS (SAE J1979-3 / ISO 14229) extended telemetry channels
+        extendedPid(EXT_EV_SOC, "HV Battery State of Charge", "HV SOC", PidCategory.EV_BATTERY, UnitKind.PERCENT, 1, 0.0, 100.0),
+        extendedPid(EXT_EV_SOH, "HV Battery State of Health", "HV SOH", PidCategory.EV_BATTERY, UnitKind.PERCENT, 1, 0.0, 100.0),
+        extendedPid(EXT_EV_PACK_VOLTAGE, "HV Pack Voltage", "HV VOLT", PidCategory.EV_BATTERY, UnitKind.VOLTAGE, 1, 0.0, 900.0),
+        extendedPid(EXT_EV_PACK_CURRENT, "HV Pack Current", "HV AMP", PidCategory.EV_BATTERY, UnitKind.CURRENT_A, 1, -500.0, 500.0),
+        extendedPid(EXT_EV_PACK_POWER, "HV Pack Power", "HV KW", PidCategory.EV_BATTERY, UnitKind.POWER_KW, 1, -250.0, 250.0),
+        extendedPid(EXT_EV_PACK_TEMP, "HV Battery Pack Temperature", "HV TEMP", PidCategory.EV_BATTERY, UnitKind.TEMP_C, 1, -40.0, 95.0),
+        extendedPid(EXT_EV_CELL_MAX, "HV Max Cell Voltage", "CELL MAX", PidCategory.EV_BATTERY, UnitKind.VOLTAGE, 3, 2.5, 4.5),
+        extendedPid(EXT_EV_CELL_MIN, "HV Min Cell Voltage", "CELL MIN", PidCategory.EV_BATTERY, UnitKind.VOLTAGE, 3, 2.5, 4.5),
+        // GM ALDL / Opel Blazer (OBD-I 8192 baud) extended channels
+        extendedPid(EXT_ALDL_IAC_STEPS, "Idle Air Control Position", "IAC", PidCategory.OEM_ENHANCED, UnitKind.STEPS, 0, 0.0, 255.0),
+        extendedPid(EXT_ALDL_O2_VOLTAGE, "ALDL Oxygen Sensor", "ALDL O2", PidCategory.OEM_ENHANCED, UnitKind.VOLTAGE, 3, 0.0, 1.1),
+        extendedPid(EXT_ALDL_INJ_PW_MS, "Injector Base Pulse Width", "INJ PW", PidCategory.OEM_ENHANCED, UnitKind.MILLISECONDS, 2, 0.0, 30.0),
+        extendedPid(EXT_ALDL_KNOCK_RETARD, "Knock Retard Angle", "KNOCK", PidCategory.OEM_ENHANCED, UnitKind.TIMING_DEG, 1, 0.0, 25.0),
+        // SAE J1939-73 Commercial / Heavy-Duty channels
+        extendedPid(EXT_J1939_OIL_PRESSURE, "Engine Oil Pressure", "OIL P", PidCategory.OEM_ENHANCED, UnitKind.PRESSURE_KPA, 0, 0.0, 1000.0),
+        extendedPid(EXT_J1939_BOOST_PRESSURE, "Turbo Boost Pressure", "BOOST", PidCategory.OEM_ENHANCED, UnitKind.PRESSURE_KPA, 0, 0.0, 500.0),
+        extendedPid(EXT_J1939_EXHAUST_TEMP, "Exhaust Gas Temperature", "EGT", PidCategory.OEM_ENHANCED, UnitKind.TEMP_C, 0, -40.0, 1100.0),
+        extendedPid(EXT_J1939_FUEL_PRESSURE, "Fuel Delivery Pressure", "FUEL P", PidCategory.OEM_ENHANCED, UnitKind.PRESSURE_KPA, 0, 0.0, 1000.0)
     )
 
-    private val byPid: Map<Int, PidDefinition> = definitions.associateBy { it.pid }
+    const val EXT_EV_SOC = 0x1001
+    const val EXT_EV_SOH = 0x1002
+    const val EXT_EV_PACK_VOLTAGE = 0x1003
+    const val EXT_EV_PACK_CURRENT = 0x1004
+    const val EXT_EV_PACK_POWER = 0x1005
+    const val EXT_EV_PACK_TEMP = 0x1006
+    const val EXT_EV_CELL_MAX = 0x1007
+    const val EXT_EV_CELL_MIN = 0x1008
 
-    fun find(pid: Int): PidDefinition? = byPid[pid]
+    const val EXT_ALDL_IAC_STEPS = 0x2001
+    const val EXT_ALDL_O2_VOLTAGE = 0x2002
+    const val EXT_ALDL_INJ_PW_MS = 0x2003
+    const val EXT_ALDL_KNOCK_RETARD = 0x2004
+
+    const val EXT_J1939_OIL_PRESSURE = 0x3001
+    const val EXT_J1939_BOOST_PRESSURE = 0x3002
+    const val EXT_J1939_EXHAUST_TEMP = 0x3003
+    const val EXT_J1939_FUEL_PRESSURE = 0x3004
+
+    private val byPid: Map<Int, PidDefinition> = definitions.associateBy { it.pid }
+    private val dynamicByPid = ConcurrentHashMap<Int, PidDefinition>()
+
+    fun find(pid: Int): PidDefinition? = byPid[pid] ?: dynamicByPid[pid]
+
+    fun allDefinitions(): List<PidDefinition> = definitions + dynamicByPid.values.sortedBy { it.pid }
+
+    fun registerDynamicDefinitions(customDefs: List<PidDefinition>) {
+        dynamicByPid.clear()
+        customDefs.forEach { def ->
+            if (def.pid !in byPid) {
+                dynamicByPid[def.pid] = def
+            }
+        }
+    }
+
+    fun clearDynamicDefinitions() {
+        dynamicByPid.clear()
+    }
 
     fun decodeMode01(
         pid: Int,
@@ -763,6 +823,28 @@ object PidCatalog {
         minValue = -100.0,
         maxValue = 99.2,
         decode = { b -> (u8(b, 0) - 128.0) * 100.0 / 128.0 }
+    )
+
+    private fun extendedPid(
+        pid: Int,
+        name: String,
+        shortName: String,
+        category: PidCategory,
+        unitKind: UnitKind,
+        decimals: Int,
+        minValue: Double,
+        maxValue: Double
+    ) = PidDefinition(
+        pid = pid,
+        name = name,
+        shortName = shortName,
+        category = category,
+        unitKind = unitKind,
+        expectedDataBytes = 2,
+        decimals = decimals,
+        minValue = minValue,
+        maxValue = maxValue,
+        decode = { b -> if (b.size >= 2) u16(b, 0).toDouble() else if (b.isNotEmpty()) u8(b, 0).toDouble() else 0.0 }
     )
 
     private fun u8(b: ByteArray, idx: Int): Int = b[idx].toInt() and 0xFF

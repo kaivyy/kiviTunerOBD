@@ -265,7 +265,8 @@ fun KiviBottomNavigation(
     )
 
     Box(modifier = modifier.fillMaxWidth()) {
-        if (hasHardwareBackdropBlur && backdropLayer != null) {
+        val layer = backdropLayer
+        if (layer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -291,11 +292,11 @@ fun KiviBottomNavigation(
                         .matchParentSize()
                         .blur(radius = 26.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
                         .drawBehind {
-                            if (backdropLayer.size.width > 0 && backdropLayer.size.height > 0) {
-                                val offsetY = (backdropLayer.size.height.toFloat() - size.height)
+                            if (layer.size.width > 0 && layer.size.height > 0) {
+                                val offsetY = (layer.size.height.toFloat() - size.height)
                                     .coerceAtLeast(0f)
                                 translate(left = 0f, top = -offsetY) {
-                                    drawLayer(backdropLayer)
+                                    drawLayer(layer)
                                 }
                             }
                         }
