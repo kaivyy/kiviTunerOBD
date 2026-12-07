@@ -1,0 +1,10 @@
+{
+  "vectors": [
+    { "high": "03", "low": "00", "expected": "P0300", "system": "Powertrain", "generic": true },
+    { "high": "04", "low": "56", "expected": "P0456", "system": "Powertrain", "generic": true },
+    { "high": "40", "low": "35", "expected": "C0035", "system": "Chassis", "generic": true },
+    { "high": "90", "low": "01", "expected": "B1001", "system": "Body", "generic": false },
+    { "high": "C1", "low": "00", "expected": "U0100", "system": "Network", "generic": true },
+    { "high": "00", "low": "00", "expected": null, "system": null, "generic": false }
+  ]
+}

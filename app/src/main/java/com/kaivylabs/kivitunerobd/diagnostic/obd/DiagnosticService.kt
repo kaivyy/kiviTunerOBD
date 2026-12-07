@@ -1,0 +1,620 @@
+package com.kaivylabs.kivitunerobd.diagnostic.obd
+
+import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcDecoder
+import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcRecord
+import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcStatus
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmResponseNormalizer
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
+import com.kaivylabs.kivitunerobd.diagnostic.freeze_frame.FreezeFrameDecoder
+import com.kaivylabs.kivitunerobd.diagnostic.freeze_frame.FreezeFrameSnapshot
+import com.kaivylabs.kivitunerobd.diagnostic.pid.DecodedPidReading
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
+import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessDecoder
+import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessReport
+import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.EcuInfoRecord
+import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.IptCounter
+import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.VehicleInfoDecoder
+import kotlinx.coroutines.delay
+
+data class DtcScanResult(
+    val stored: List<DtcRecord>,
+    val pending: List<DtcRecord>,
+    val permanent: List<DtcRecord>,
+    val milOn: Boolean?,
+    val ecuReportedDtcCount: Int?,
+    val modeNotes: List<String>,
+    val scannedAtMs: Long
+) {
+    val allCodes: List<DtcRecord>
+        get() = stored + pending + permanent
+
+    val totalCount: Int
+        get() = stored.size + pending.size + permanent.size
+}
+
+data class ClearDtcResult(
+    val clearedAtMs: Long,
+    val respondingEcus: List<String>
+)
+
+data class Mode06Result(
+    val supportedMids: Set<Int>,
+    val tests: List<OnBoardMonitorTest>,
+    val queriedAtMs: Long
+)
+
+data class Mode05Result(
+    val tests: List<O2MonitorResult>,
+    val note: String?,
+    val queriedAtMs: Long
+)
+
+data class VehicleInfoResult(
+    val vin: String?,
+    val vinEcu: String?,
+    val calibrationIds: List<EcuInfoRecord>,
+    val cvns: List<EcuInfoRecord>,
+    val ecuNames: List<EcuInfoRecord>,
+    val queriedAtMs: Long,
+    val obdStandard: String? = null,
+    val fuelType: String? = null,
+    val iptCounters: List<IptCounter> = emptyList()
+) {
+    val summaryCalibrationId: String?
+        get() = calibrationIds.firstOrNull()?.values?.firstOrNull()
+
+    val summaryCvn: String?
+        get() = cvns.firstOrNull()?.values?.firstOrNull()
+}
+
+/**
+ * Pure-Kotlin orchestrator for on-demand OBD-II diagnostic services (Modes 01/02/03/04/05/06/07/09/0A).
+ * Serializes through [Elm327Session.withPollingSuspended] so live telemetry polling never collides with scans.
+ */
+class DiagnosticService(
+    private val session: Elm327Session,
+    private val protocolFamily: ProtocolFamily,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val clearSettleDelayMs: Long = 250L
+) {
+    suspend fun scanDtcs(): ObdOutcome<DtcScanResult> = session.withPollingSuspended {
+        val now = clockMs()
+        val notes = mutableListOf<String>()
+
+        var stored = emptyList<DtcRecord>()
+        var pending = emptyList<DtcRecord>()
+        var permanent = emptyList<DtcRecord>()
+        var succeededModes = 0
+        var lastError: ObdOutcome<Nothing>? = null
+
+        when (val res03 = queryMessages("03", requestedService = 0x03)) {
+            is ObdOutcome.Success -> {
+                stored = DtcDecoder.decodeModeResponse(res03.value, DtcStatus.STORED, protocolFamily, now)
+                succeededModes++
+            }
+            is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res03
+            is ObdOutcome.NoData -> succeededModes++
+            is ObdOutcome.Timeout -> if (!res03.resynced) return@withPollingSuspended res03 else {
+                lastError = res03
+                notes += "Mode 03 timed out."
+            }
+            is ObdOutcome.NoData, is ObdOutcome.AdapterError, is ObdOutcome.NegativeResponse, is ObdOutcome.ParseFailure -> {
+                lastError = res03
+                notes += "Mode 03 unavailable: ${describeOutcomeFailure(res03)}."
+            }
+        }
+
+        when (val res07 = queryMessages("07", requestedService = 0x07)) {
+            is ObdOutcome.Success -> {
+                pending = DtcDecoder.decodeModeResponse(res07.value, DtcStatus.PENDING, protocolFamily, now)
+                succeededModes++
+            }
+            is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res07
+            is ObdOutcome.NoData -> succeededModes++
+            is ObdOutcome.NegativeResponse -> {
+                succeededModes++
+                notes += "Mode 07 (Pending) not supported by ECU."
+            }
+            is ObdOutcome.Timeout -> if (!res07.resynced) return@withPollingSuspended res07 else {
+                notes += "Mode 07 timed out."
+            }
+            else -> notes += "Mode 07 unavailable: ${describeOutcomeFailure(res07)}."
+        }
+
+        when (val res0A = queryMessages("0A", requestedService = 0x0A)) {
+            is ObdOutcome.Success -> {
+                permanent = DtcDecoder.decodeModeResponse(res0A.value, DtcStatus.PERMANENT, protocolFamily, now)
+                succeededModes++
+            }
+            is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res0A
+            is ObdOutcome.NoData -> succeededModes++
+            is ObdOutcome.NegativeResponse -> {
+                succeededModes++
+                notes += "Mode 0A (Permanent) not supported by this ECU (SAE J1979 pre-2010)."
+            }
+            is ObdOutcome.Timeout -> if (!res0A.resynced) return@withPollingSuspended res0A else {
+                notes += "Mode 0A timed out."
+            }
+            else -> notes += "Mode 0A unavailable: ${describeOutcomeFailure(res0A)}."
+        }
+
+        if (succeededModes == 0 && lastError != null) {
+            return@withPollingSuspended lastError
+        }
+
+        var milOn: Boolean? = null
+        var ecuDtcCount: Int? = null
+        val milOutcome = queryMessages("0101", requestedService = 0x01)
+        if (milOutcome is ObdOutcome.Success) {
+            val readiness = ReadinessDecoder.decode(milOutcome.value, expectedPid = 0x01)
+            if (readiness != null) {
+                milOn = readiness.milOn
+                ecuDtcCount = readiness.confirmedDtcCount
+            }
+        } else if (milOutcome is ObdOutcome.TransportFailure) {
+            return@withPollingSuspended milOutcome
+        }
+
+        ObdOutcome.Success(
+            DtcScanResult(
+                stored = stored,
+                pending = pending,
+                permanent = permanent,
+                milOn = milOn,
+                ecuReportedDtcCount = ecuDtcCount,
+                modeNotes = notes,
+                scannedAtMs = now
+            )
+        )
+    }
+
+    suspend fun clearDtcs(): ObdOutcome<ClearDtcResult> = session.withPollingSuspended {
+        val rawOutcome = session.executeRaw("04", timeoutMs = 6_000L)
+        if (rawOutcome !is ObdOutcome.Success) {
+            @Suppress("UNCHECKED_CAST")
+            return@withPollingSuspended rawOutcome as ObdOutcome<ClearDtcResult>
+        }
+
+        val lines = ElmResponseNormalizer.normalizeLines(rawOutcome.value, "04")
+        ElmResponseNormalizer.classifyAdapterError(lines, rawOutcome.value)?.let { err ->
+            return@withPollingSuspended err
+        }
+
+        val messages = IsoTpReassembler.parseAndReassemble(lines, protocolFamily)
+        val positiveEcus = messages
+            .filter { it.payload.isNotEmpty() && (it.payload[0].toInt() and 0xFF) == 0x44 }
+            .map { it.ecuAddress }
+            .distinct()
+
+        if (positiveEcus.isNotEmpty()) {
+            if (clearSettleDelayMs > 0L) {
+                delay(clearSettleDelayMs)
+            }
+            return@withPollingSuspended ObdOutcome.Success(
+                ClearDtcResult(
+                    clearedAtMs = clockMs(),
+                    respondingEcus = positiveEcus
+                )
+            )
+        }
+
+        IsoTpReassembler.extractNegativeResponse(messages, requestedService = 0x04)?.let { nrc ->
+            return@withPollingSuspended nrc
+        }
+
+        // Some legacy adapters return bare OK without echoing 44.
+        if (lines.any { it.equals("OK", ignoreCase = true) }) {
+            return@withPollingSuspended ObdOutcome.Success(
+                ClearDtcResult(
+                    clearedAtMs = clockMs(),
+                    respondingEcus = emptyList()
+                )
+            )
+        }
+
+        ObdOutcome.ParseFailure("ECU did not acknowledge Mode 04 clear command", rawOutcome.value)
+    }
+
+    suspend fun readFreezeFrame(frameIndex: Int = 0): ObdOutcome<FreezeFrameSnapshot> =
+        session.withPollingSuspended {
+            val now = clockMs()
+            val frameHex = (frameIndex and 0xFF).toString(16).uppercase().padStart(2, '0')
+            var triggerDtc: Pair<String, String>? = null
+
+            when (val dtcOutcome = queryMessages("0202$frameHex", requestedService = 0x02)) {
+                is ObdOutcome.Success -> {
+                    triggerDtc = FreezeFrameDecoder.decodeTriggerDtc(dtcOutcome.value, expectedFrame = frameIndex)
+                }
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended dtcOutcome
+                is ObdOutcome.Timeout -> if (!dtcOutcome.resynced) return@withPollingSuspended dtcOutcome
+                is ObdOutcome.NegativeResponse -> return@withPollingSuspended dtcOutcome
+                else -> Unit
+            }
+
+            val candidatePids = discoverFreezeFramePids(frameIndex, frameHex)
+                ?: return@withPollingSuspended ObdOutcome.TransportFailure("Transport closed while probing freeze frame PIDs")
+
+            val pidsToRead = if (candidatePids.isNotEmpty()) {
+                candidatePids
+                    .filter { it != 0x02 && PidCatalog.find(it) != null }
+                    .take(24)
+            } else {
+                DEFAULT_FREEZE_FRAME_PIDS
+            }
+
+            val readings = mutableListOf<DecodedPidReading>()
+            var ecuAddress = triggerDtc?.first ?: "7E8"
+
+            for (pid in pidsToRead) {
+                val pidHex = (pid and 0xFF).toString(16).uppercase().padStart(2, '0')
+                when (val outcome = queryMessages("02$pidHex$frameHex", requestedService = 0x02, timeoutMs = 4_000L)) {
+                    is ObdOutcome.Success -> {
+                        val decoded = FreezeFrameDecoder.decodePid(pid, frameIndex, outcome.value, now)
+                        if (decoded.isNotEmpty()) {
+                            if (ecuAddress == "7E8" && decoded.first().ecuAddress.isNotBlank()) {
+                                ecuAddress = decoded.first().ecuAddress
+                            }
+                            readings += decoded
+                        }
+                    }
+                    is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended outcome
+                    is ObdOutcome.Timeout -> if (!outcome.resynced) return@withPollingSuspended outcome
+                    else -> Unit
+                }
+            }
+
+            if (triggerDtc == null && readings.isEmpty()) {
+                return@withPollingSuspended ObdOutcome.NoData("No freeze frame recorded for frame $frameIndex")
+            }
+
+            ObdOutcome.Success(
+                FreezeFrameSnapshot(
+                    frameIndex = frameIndex,
+                    triggerDtc = triggerDtc?.second,
+                    ecuAddress = ecuAddress,
+                    readings = readings
+                )
+            )
+        }
+
+    suspend fun readReadiness(thisDriveCycle: Boolean = false): ObdOutcome<ReadinessReport> =
+        session.withPollingSuspended {
+            val expectedPid = if (thisDriveCycle) 0x41 else 0x01
+            val cmd = if (thisDriveCycle) "0141" else "0101"
+            when (val res = queryMessages(cmd, requestedService = 0x01)) {
+                is ObdOutcome.Success -> {
+                    val decoded = ReadinessDecoder.decode(res.value, expectedPid = expectedPid)
+                    if (decoded != null) {
+                        ObdOutcome.Success(decoded)
+                    } else {
+                        ObdOutcome.ParseFailure("Missing readiness bitmap in Mode 01 response", "")
+                    }
+                }
+                else -> {
+                    @Suppress("UNCHECKED_CAST")
+                    res as ObdOutcome<ReadinessReport>
+                }
+            }
+        }
+
+    suspend fun readOnBoardMonitors(): ObdOutcome<Mode06Result> = session.withPollingSuspended {
+        val now = clockMs()
+        val supportedMids = linkedSetOf<Int>()
+        var anyBitmapResponse = false
+        var firstFailure: ObdOutcome<Nothing>? = null
+
+        var base = 0x00
+        while (base <= 0xE0) {
+            val cmd = "06${base.toString(16).uppercase().padStart(2, '0')}"
+            when (val res = queryMessages(cmd, requestedService = 0x06, timeoutMs = 5_000L)) {
+                is ObdOutcome.Success -> {
+                    anyBitmapResponse = true
+                    val block = SupportedPidDecoder.decodeBitmap(
+                        messages = res.value,
+                        expectedResponseMode = 0x46,
+                        blockBasePid = base
+                    )
+                    supportedMids += block.supportedPids
+                    if (!block.hasNextBlock) break
+                    base += 0x20
+                }
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res else {
+                    if (firstFailure == null) firstFailure = res
+                    break
+                }
+                is ObdOutcome.NoData, is ObdOutcome.AdapterError, is ObdOutcome.NegativeResponse, is ObdOutcome.ParseFailure -> {
+                    if (firstFailure == null) firstFailure = res
+                    break
+                }
+            }
+        }
+
+        val queryMids = supportedMids
+            .filter { it % 0x20 != 0 }
+            .ifEmpty { if (anyBitmapResponse) emptyList() else FALLBACK_MODE06_MIDS }
+
+        val decodeMode06: (List<EcuMessage>) -> List<OnBoardMonitorTest> = { msgs ->
+            if (protocolFamily == ProtocolFamily.LEGACY) {
+                Mode06Decoder.decodeLegacy(msgs)
+            } else {
+                Mode06Decoder.decode(msgs)
+            }
+        }
+
+        val collectedTests = mutableListOf<OnBoardMonitorTest>()
+        for (mid in queryMids.take(24)) {
+            val cmd = "06${mid.toString(16).uppercase().padStart(2, '0')}"
+            when (val res = queryMessages(cmd, requestedService = 0x06, timeoutMs = 5_000L)) {
+                is ObdOutcome.Success -> collectedTests += decodeMode06(res.value)
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                else -> Unit
+            }
+        }
+
+        // Some ECUs advertise Catalyst/Misfire MIDs differently or omit block link bits; probe common MIDs once if empty.
+        if (collectedTests.isEmpty() && anyBitmapResponse) {
+            for (mid in FALLBACK_MODE06_MIDS) {
+                if (mid in queryMids) continue
+                val cmd = "06${mid.toString(16).uppercase().padStart(2, '0')}"
+                when (val res = queryMessages(cmd, requestedService = 0x06, timeoutMs = 4_000L)) {
+                    is ObdOutcome.Success -> collectedTests += decodeMode06(res.value)
+                    is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                    is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                    else -> Unit
+                }
+            }
+        }
+
+        if (collectedTests.isEmpty() && !anyBitmapResponse && firstFailure != null) {
+            return@withPollingSuspended firstFailure
+        }
+
+        ObdOutcome.Success(
+            Mode06Result(
+                supportedMids = supportedMids,
+                tests = collectedTests,
+                queriedAtMs = now
+            )
+        )
+    }
+
+    suspend fun readO2MonitorTests(): ObdOutcome<Mode05Result> = session.withPollingSuspended {
+        val now = clockMs()
+        if (protocolFamily == ProtocolFamily.CAN_11BIT || protocolFamily == ProtocolFamily.CAN_29BIT) {
+            return@withPollingSuspended ObdOutcome.Success(
+                Mode05Result(
+                    tests = emptyList(),
+                    note = "Mode 05 applies only to non-CAN legacy buses (ISO 9141 / KWP2000). On CAN vehicles, inspect O2 monitors under Mode 06 (On-Board Monitors).",
+                    queriedAtMs = now
+                )
+            )
+        }
+
+        // Discover present O2 sensors via PID 0113 when supported, defaulting to Sensor 1 (0x01).
+        val sensorIds = mutableListOf<Int>()
+        when (val res0113 = queryMessages("0113", requestedService = 0x01, timeoutMs = 3_000L)) {
+            is ObdOutcome.Success -> {
+                val mask = res0113.value
+                    .firstOrNull { it.payload.size >= 3 && (it.payload[0].toInt() and 0xFF) == 0x41 && (it.payload[1].toInt() and 0xFF) == 0x13 }
+                    ?.let { it.payload[2].toInt() and 0xFF } ?: 0
+                for (bit in 0..7) {
+                    if ((mask and (1 shl bit)) != 0) {
+                        sensorIds += 1 shl bit
+                    }
+                }
+            }
+            is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res0113
+            is ObdOutcome.Timeout -> if (!res0113.resynced) return@withPollingSuspended res0113
+            else -> Unit
+        }
+        val targetSensors = sensorIds.take(4).ifEmpty { listOf(0x01) }
+
+        val results = mutableListOf<O2MonitorResult>()
+        for (sensor in targetSensors) {
+            val sensorHex = sensor.toString(16).uppercase().padStart(2, '0')
+            for (tid in 0x01..0x0A) {
+                val tidHex = tid.toString(16).uppercase().padStart(2, '0')
+                val cmd = "05$tidHex$sensorHex"
+                when (val res = queryMessages(cmd, requestedService = 0x05, timeoutMs = 4_000L)) {
+                    is ObdOutcome.Success -> results += Mode05Decoder.decode(res.value)
+                    is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                    is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                    else -> Unit
+                }
+            }
+        }
+
+        ObdOutcome.Success(
+            Mode05Result(
+                tests = results,
+                note = if (results.isEmpty()) "No legacy Mode 05 O2 sensor test IDs returned by ECU." else null,
+                queriedAtMs = now
+            )
+        )
+    }
+
+    suspend fun readVehicleInfo(): ObdOutcome<VehicleInfoResult> = session.withPollingSuspended {
+        val now = clockMs()
+        var supportedInfoTypes: Set<Int>? = null
+        when (val res0900 = queryMessages("0900", requestedService = 0x09, timeoutMs = 5_000L)) {
+            is ObdOutcome.Success -> {
+                supportedInfoTypes = SupportedPidDecoder.decodeBitmap(
+                    messages = res0900.value,
+                    expectedResponseMode = 0x49,
+                    blockBasePid = 0x00
+                ).supportedPids
+            }
+            is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res0900
+            is ObdOutcome.Timeout -> if (!res0900.resynced) return@withPollingSuspended res0900
+            else -> Unit
+        }
+
+        fun shouldQuery(infoType: Int): Boolean =
+            supportedInfoTypes == null || infoType in supportedInfoTypes
+
+        var vinPair: Pair<String, String>? = null
+        if (shouldQuery(0x02)) {
+            when (val res = queryMessages("0902", requestedService = 0x09, timeoutMs = 6_000L)) {
+                is ObdOutcome.Success -> vinPair = VehicleInfoDecoder.decodeVin(res.value)
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                else -> Unit
+            }
+        }
+
+        var calIds = emptyList<EcuInfoRecord>()
+        if (shouldQuery(0x04)) {
+            when (val res = queryMessages("0904", requestedService = 0x09, timeoutMs = 6_000L)) {
+                is ObdOutcome.Success -> calIds = VehicleInfoDecoder.decodeCalibrationIds(res.value)
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                else -> Unit
+            }
+        }
+
+        var cvns = emptyList<EcuInfoRecord>()
+        if (shouldQuery(0x06)) {
+            when (val res = queryMessages("0906", requestedService = 0x09, timeoutMs = 6_000L)) {
+                is ObdOutcome.Success -> cvns = VehicleInfoDecoder.decodeCvns(res.value)
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                else -> Unit
+            }
+        }
+
+        var ecuNames = emptyList<EcuInfoRecord>()
+        if (shouldQuery(0x0A)) {
+            when (val res = queryMessages("090A", requestedService = 0x09, timeoutMs = 6_000L)) {
+                is ObdOutcome.Success -> ecuNames = VehicleInfoDecoder.decodeEcuNames(res.value)
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                else -> Unit
+            }
+        }
+
+        var iptCounters = emptyList<IptCounter>()
+        if (supportedInfoTypes != null && 0x08 in supportedInfoTypes) {
+            when (val res = queryMessages("0908", requestedService = 0x09, timeoutMs = 6_000L)) {
+                is ObdOutcome.Success -> iptCounters = VehicleInfoDecoder.decodeInUsePerformanceTracking(res.value, 0x08)
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                else -> Unit
+            }
+        } else if (supportedInfoTypes != null && 0x0B in supportedInfoTypes) {
+            when (val res = queryMessages("090B", requestedService = 0x09, timeoutMs = 6_000L)) {
+                is ObdOutcome.Success -> iptCounters = VehicleInfoDecoder.decodeInUsePerformanceTracking(res.value, 0x0B)
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+                is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+                else -> Unit
+            }
+        }
+
+        var obdStandard: String? = null
+        when (val res = queryMessages("011C", requestedService = 0x01, timeoutMs = 4_000L)) {
+            is ObdOutcome.Success -> obdStandard = VehicleInfoDecoder.decodeObdStandard(res.value)
+            is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+            is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+            else -> Unit
+        }
+
+        var fuelType: String? = null
+        when (val res = queryMessages("0151", requestedService = 0x01, timeoutMs = 4_000L)) {
+            is ObdOutcome.Success -> fuelType = VehicleInfoDecoder.decodeFuelType(res.value)
+            is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return@withPollingSuspended res
+            is ObdOutcome.Timeout -> if (!res.resynced) return@withPollingSuspended res
+            else -> Unit
+        }
+
+        ObdOutcome.Success(
+            VehicleInfoResult(
+                vin = vinPair?.second,
+                vinEcu = vinPair?.first,
+                calibrationIds = calIds,
+                cvns = cvns,
+                ecuNames = ecuNames,
+                queriedAtMs = now,
+                obdStandard = obdStandard,
+                fuelType = fuelType,
+                iptCounters = iptCounters
+            )
+        )
+    }
+
+    private suspend fun discoverFreezeFramePids(frameIndex: Int, frameHex: String): Set<Int>? {
+        val supported = linkedSetOf<Int>()
+        for (base in listOf(0x00, 0x20, 0x40)) {
+            val baseHex = base.toString(16).uppercase().padStart(2, '0')
+            when (val res = queryMessages("02$baseHex$frameHex", requestedService = 0x02, timeoutMs = 4_000L)) {
+                is ObdOutcome.Success -> {
+                    val block = SupportedPidDecoder.decodeBitmap(
+                        messages = res.value,
+                        expectedResponseMode = 0x42,
+                        blockBasePid = base,
+                        hasFrameEchoByte = true
+                    )
+                    supported += block.supportedPids
+                    if (!block.hasNextBlock) break
+                }
+                is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return null
+                else -> break
+            }
+        }
+        return supported
+    }
+
+    private suspend fun queryMessages(
+        command: String,
+        requestedService: Int,
+        timeoutMs: Long = 6_000L
+    ): ObdOutcome<List<EcuMessage>> {
+        val rawOutcome = session.executeRaw(command, timeoutMs = timeoutMs)
+        if (rawOutcome !is ObdOutcome.Success) {
+            @Suppress("UNCHECKED_CAST")
+            return rawOutcome as ObdOutcome<List<EcuMessage>>
+        }
+
+        val lines = ElmResponseNormalizer.normalizeLines(rawOutcome.value, command)
+        ElmResponseNormalizer.classifyAdapterError(lines, rawOutcome.value)?.let { err ->
+            return err
+        }
+
+        val messages = IsoTpReassembler.parseAndReassemble(lines, protocolFamily)
+        val expectedSid = (requestedService + 0x40) and 0xFF
+        val hasPositive = messages.any {
+            it.payload.isNotEmpty() && (it.payload[0].toInt() and 0xFF) == expectedSid
+        }
+        if (!hasPositive) {
+            IsoTpReassembler.extractNegativeResponse(messages, requestedService)?.let { nrc ->
+                return nrc
+            }
+        }
+
+        if (messages.isEmpty()) {
+            return ObdOutcome.ParseFailure("No decodable OBD-II response frames", rawOutcome.value)
+        }
+        return ObdOutcome.Success(messages)
+    }
+
+    companion object {
+        private val DEFAULT_FREEZE_FRAME_PIDS = listOf(0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11)
+        private val FALLBACK_MODE06_MIDS = listOf(0x01, 0x02, 0x21, 0xA1)
+
+        fun describeOutcomeFailure(outcome: ObdOutcome<*>): String = when (outcome) {
+            is ObdOutcome.Success -> "OK"
+            is ObdOutcome.NoData -> "No data returned by ECU"
+            is ObdOutcome.VehicleUnreachable -> "Vehicle bus unreachable"
+            is ObdOutcome.AdapterError -> "Adapter error (${outcome.token})"
+            is ObdOutcome.NegativeResponse ->
+                "ECU ${outcome.ecuAddress} rejected service: ${outcome.description}"
+            is ObdOutcome.ParseFailure -> outcome.reason
+            is ObdOutcome.TransportFailure -> outcome.reason
+            is ObdOutcome.Timeout ->
+                if (outcome.resynced) "Command ${outcome.command} timed out (adapter resynced)"
+                else "Command ${outcome.command} timed out"
+        }
+    }
+}

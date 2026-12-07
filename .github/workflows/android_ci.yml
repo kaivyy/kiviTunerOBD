@@ -1,0 +1,82 @@
+name: Android CI
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build_and_test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Check source hygiene and secret safety
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          bad = []
+          leak_re = re.compile('|'.join([
+              '/' + 'root/',
+              '/' + 'home/',
+              '/' + 'Users/',
+              'BEGIN ' + '.*PRIVATE ' + 'KEY',
+              'ghp' + '_[A-Za-z0-9]{10,}',
+              'github' + '_pat_',
+              'AIza' + '[0-9A-Za-z_-]{20,}',
+          ]))
+          for p in pathlib.Path('.').rglob('*'):
+              if not p.is_file() or any(part in {'.git', '.gradle', '.kotlin', 'build'} for part in p.parts):
+                  continue
+              try:
+                  txt = p.read_text('utf-8')
+              except UnicodeDecodeError:
+                  continue
+              if '\u2014' in txt or leak_re.search(txt):
+                  bad.append(str(p))
+          if bad:
+              raise SystemExit(f"Hygiene/security check failed in: {bad}")
+          print("Hygiene and path/secret checks passed.")
+          PY
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --no-daemon
+
+      - name: Build Debug and Compact Release APK
+        run: ./gradlew assembleDebug assembleRelease --no-daemon
+
+      - name: Record APK sizes in summary
+        run: |
+          {
+            echo "### Build Artifact Sizes"
+            ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CI artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiviTunerOBD-ci-artifacts
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.html
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          retention-days: 14

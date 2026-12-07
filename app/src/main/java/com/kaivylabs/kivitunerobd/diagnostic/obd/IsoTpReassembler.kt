@@ -1,0 +1,399 @@
+package com.kaivylabs.kivitunerobd.diagnostic.obd
+
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.Iso14229NrcCatalog
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
+
+enum class WireFraming {
+    ISO_TP_CAN11,
+    ISO_TP_CAN29,
+    LEGACY_HEADER,
+    HEADERLESS_MULTIFRAME,
+    BARE
+}
+
+data class EcuMessage(
+    val ecuAddress: String,
+    val payload: ByteArray,
+    val framing: WireFraming,
+    val sequenceError: Boolean = false
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EcuMessage) return false
+        return ecuAddress == other.ecuAddress &&
+            payload.contentEquals(other.payload) &&
+            framing == other.framing &&
+            sequenceError == other.sequenceError
+    }
+
+    override fun hashCode(): Int {
+        var result = ecuAddress.hashCode()
+        result = 31 * result + payload.contentHashCode()
+        result = 31 * result + framing.hashCode()
+        result = 31 * result + sequenceError.hashCode()
+        return result
+    }
+}
+
+/**
+ * Reassembles ELM327 hex lines across 11-bit CAN, 29-bit CAN, legacy J1850/ISO9141/KWP headers,
+ * headerless numbered multi-frame CAN (`0:`..`F:`), and bare single-line replies.
+ * Preserves per-ECU provenance and validates ISO 15765-2 consecutive frame sequence nibbles.
+ */
+object IsoTpReassembler {
+
+    private data class PartialIsoTp(
+        val ecuAddress: String,
+        val expectedLength: Int,
+        var nextExpectedSeq: Int,
+        val bytes: MutableList<Int>,
+        val framing: WireFraming,
+        var sequenceError: Boolean = false
+    )
+
+    private val hex3Regex = Regex("^[0-9A-Fa-f]{3}$")
+    private val hex8Regex = Regex("^[0-9A-Fa-f]{8}$")
+    private val hex2Regex = Regex("^[0-9A-Fa-f]{2}$")
+    private val indexedPrefixRegex = Regex("^([0-9A-Fa-f]):(.*)$")
+    private val evenHexRegex = Regex("^[0-9A-Fa-f]+$")
+
+    fun parseAndReassemble(
+        lines: List<String>,
+        protocolFamily: ProtocolFamily = ProtocolFamily.UNKNOWN
+    ): List<EcuMessage> {
+        val completed = mutableListOf<EcuMessage>()
+        val pending = linkedMapOf<String, PartialIsoTp>()
+        var headerlessPendingLen: Int? = null
+        val headerlessBuffer = mutableListOf<Int>()
+        var headerlessNextSeq = 0
+        var headerlessSeqError = false
+
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+
+            // Check headerless numbered ISO-TP multi-frame (`0: ...`, `1: ...`, ..., `F: ...`).
+            val indexedMatch = indexedPrefixRegex.matchEntire(trimmed)
+            if (indexedMatch != null) {
+                val frameIdx = indexedMatch.groupValues[1].toInt(16)
+                val body = indexedMatch.groupValues[2].trim()
+                val frameBytes = parseFlexibleHexBytes(body) ?: continue
+                if (headerlessBuffer.isEmpty() && frameIdx != 0 && frameIdx != 1) {
+                    headerlessSeqError = true
+                } else if (headerlessBuffer.isNotEmpty() && frameIdx != (headerlessNextSeq and 0x0F)) {
+                    headerlessSeqError = true
+                }
+                headerlessBuffer.addAll(frameBytes)
+                headerlessNextSeq = (frameIdx + 1) and 0x0F
+                continue
+            }
+
+            // Preceding 3-hex-char total byte length line before headerless `0:` frames (e.g. `014`).
+            if (hex3Regex.matches(trimmed) && !trimmed.contains(' ')) {
+                headerlessPendingLen = trimmed.toInt(16)
+                continue
+            }
+
+            val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) continue
+
+            // 1. CAN 11-bit with space-separated 3-char header (e.g. `7E8 04 41 0C 0B B8`).
+            if (protocolFamily != ProtocolFamily.LEGACY &&
+                tokens.size >= 2 &&
+                hex3Regex.matches(tokens[0]) &&
+                tokens.drop(1).all { hex2Regex.matches(it) }
+            ) {
+                val ecu = tokens[0].uppercase()
+                val frameBytes = tokens.drop(1).map { it.toInt(16) }
+                ingestIsoTpFrame(ecu, frameBytes, WireFraming.ISO_TP_CAN11, pending, completed)
+                continue
+            }
+
+            // 1b. Spaceless 11-bit CAN fallback if clone ignores ATS1 (e.g. `7E804410C0BB8`).
+            if (protocolFamily == ProtocolFamily.CAN_11BIT &&
+                tokens.size == 1 &&
+                tokens[0].length >= 7 &&
+                tokens[0].length % 2 == 1 &&
+                evenHexRegex.matches(tokens[0])
+            ) {
+                val ecu = tokens[0].substring(0, 3).uppercase()
+                val bodyBytes = parseCompactHexBytes(tokens[0].substring(3))
+                if (bodyBytes != null) {
+                    ingestIsoTpFrame(ecu, bodyBytes, WireFraming.ISO_TP_CAN11, pending, completed)
+                    continue
+                }
+            }
+
+            // 2. CAN 29-bit with 4 space-separated header bytes (e.g. `18 DA F1 10 04 41 0C ...` or J1939).
+            if (tokens.size >= 5 &&
+                tokens.take(4).all { hex2Regex.matches(it) } &&
+                tokens.drop(4).all { hex2Regex.matches(it) } &&
+                (
+                    protocolFamily == ProtocolFamily.CAN_29BIT ||
+                        (
+                            protocolFamily != ProtocolFamily.LEGACY &&
+                                protocolFamily != ProtocolFamily.CAN_11BIT &&
+                                tokens[0].equals("18", ignoreCase = true) &&
+                                (tokens[1].equals("DA", ignoreCase = true) || tokens[1].equals("DB", ignoreCase = true))
+                            )
+                    )
+            ) {
+                val ecu = tokens.take(4).joinToString("") { it.uppercase() }
+                val frameBytes = tokens.drop(4).map { it.toInt(16) }
+                ingestIsoTpFrame(ecu, frameBytes, WireFraming.ISO_TP_CAN29, pending, completed)
+                continue
+            }
+
+            // 2b. Fused 8-char 29-bit CAN ID (e.g. `18DAF110 04 41 0C ...`).
+            if (protocolFamily != ProtocolFamily.LEGACY &&
+                tokens.size >= 2 &&
+                hex8Regex.matches(tokens[0]) &&
+                tokens.drop(1).all { hex2Regex.matches(it) }
+            ) {
+                val ecu = tokens[0].uppercase()
+                val frameBytes = tokens.drop(1).map { it.toInt(16) }
+                ingestIsoTpFrame(ecu, frameBytes, WireFraming.ISO_TP_CAN29, pending, completed)
+                continue
+            }
+
+            val bareBytes = parseFlexibleHexBytes(trimmed) ?: continue
+
+            // 3. Legacy J1850 / ISO 9141-2 / KWP2000 3- or 4-byte header + trailing checksum/CRC byte.
+            if ((protocolFamily == ProtocolFamily.LEGACY || protocolFamily == ProtocolFamily.UNKNOWN) &&
+                bareBytes.size >= 5 &&
+                isLegacyHeader(bareBytes) &&
+                isValidLegacyChecksum(bareBytes)
+            ) {
+                val ecu = bareBytes[2].toHex2()
+                val b0 = bareBytes[0]
+                val b1 = bareBytes[1]
+                val hasKwpLenByte = b1 == 0xF1 &&
+                    (b0 == 0x80 || b0 == 0xC0) &&
+                    bareBytes.size >= 6 &&
+                    bareBytes[3] > 0 &&
+                    4 + bareBytes[3] <= bareBytes.size - 1
+                val payload = if (hasKwpLenByte) {
+                    bareBytes.subList(4, 4 + bareBytes[3]).toByteArrayFromInts()
+                } else {
+                    bareBytes.subList(3, bareBytes.size - 1).toByteArrayFromInts()
+                }
+                completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
+                continue
+            }
+
+            // 4. Bare single-line response (when ATH0 or legacy headerless).
+            if (bareBytes.isNotEmpty()) {
+                completed += EcuMessage(
+                    ecuAddress = "DEFAULT",
+                    payload = bareBytes.toByteArrayFromInts(),
+                    framing = WireFraming.BARE
+                )
+            }
+        }
+
+        if (headerlessBuffer.isNotEmpty()) {
+            val expected = headerlessPendingLen?.coerceAtMost(headerlessBuffer.size) ?: headerlessBuffer.size
+            completed += EcuMessage(
+                ecuAddress = "DEFAULT",
+                payload = headerlessBuffer.take(expected).toByteArrayFromInts(),
+                framing = WireFraming.HEADERLESS_MULTIFRAME,
+                sequenceError = headerlessSeqError
+            )
+        }
+
+        // Flush any remaining partial ISO-TP transfers so partial/truncated frames are never lost silently.
+        for (partial in pending.values) {
+            if (partial.bytes.isNotEmpty()) {
+                val truncated = partial.bytes.size < partial.expectedLength
+                val slice = partial.bytes.take(partial.expectedLength.coerceAtMost(partial.bytes.size))
+                completed += EcuMessage(
+                    ecuAddress = partial.ecuAddress,
+                    payload = slice.toByteArrayFromInts(),
+                    framing = partial.framing,
+                    sequenceError = partial.sequenceError || truncated
+                )
+            }
+        }
+
+        return orderPrimaryEcuFirst(completed)
+    }
+
+    fun extractNegativeResponse(
+        messages: List<EcuMessage>,
+        requestedService: Int
+    ): ObdOutcome.NegativeResponse? {
+        val targetSid = requestedService and 0xFF
+        var pendingNrc: ObdOutcome.NegativeResponse? = null
+        for (msg in messages) {
+            val p = msg.payload
+            if (p.size >= 3 && (p[0].toInt() and 0xFF) == 0x7F && (p[1].toInt() and 0xFF) == targetSid) {
+                val nrc = p[2].toInt() and 0xFF
+                val outcome = ObdOutcome.NegativeResponse(
+                    ecuAddress = msg.ecuAddress,
+                    serviceId = targetSid,
+                    nrc = nrc,
+                    description = Iso14229NrcCatalog.describe(nrc)
+                )
+                if (nrc == 0x78) {
+                    if (pendingNrc == null) pendingNrc = outcome
+                } else {
+                    return outcome
+                }
+            }
+        }
+        return pendingNrc
+    }
+
+    private fun ingestIsoTpFrame(
+        ecu: String,
+        frameBytes: List<Int>,
+        framing: WireFraming,
+        pending: MutableMap<String, PartialIsoTp>,
+        completed: MutableList<EcuMessage>
+    ) {
+        if (frameBytes.isEmpty()) return
+        val pci = frameBytes[0]
+        val pciType = (pci ushr 4) and 0x0F
+
+        when (pciType) {
+            0 -> {
+                // Single Frame: low nibble holds byte count (1..7).
+                val len = pci and 0x0F
+                if (len == 0 || 1 + len > frameBytes.size) return
+                completed += EcuMessage(
+                    ecuAddress = ecu,
+                    payload = frameBytes.subList(1, 1 + len).toByteArrayFromInts(),
+                    framing = framing
+                )
+            }
+            1 -> {
+                // First Frame: 12-bit length across low nibble of byte 0 and byte 1.
+                if (frameBytes.size < 3) return
+                val totalLen = ((pci and 0x0F) shl 8) or frameBytes[1]
+                if (totalLen <= 0) return
+                val initial = frameBytes.drop(2).toMutableList()
+                if (initial.size >= totalLen) {
+                    completed += EcuMessage(
+                        ecuAddress = ecu,
+                        payload = initial.take(totalLen).toByteArrayFromInts(),
+                        framing = framing
+                    )
+                } else {
+                    pending[ecu] = PartialIsoTp(
+                        ecuAddress = ecu,
+                        expectedLength = totalLen,
+                        nextExpectedSeq = 1,
+                        bytes = initial,
+                        framing = framing
+                    )
+                }
+            }
+            2 -> {
+                // Consecutive Frame: low nibble holds sequence index 0..F (starts at 1).
+                val transfer = pending[ecu] ?: return
+                val seq = pci and 0x0F
+                if (seq != transfer.nextExpectedSeq) {
+                    transfer.sequenceError = true
+                }
+                transfer.nextExpectedSeq = (seq + 1) and 0x0F
+                transfer.bytes.addAll(frameBytes.drop(1))
+                if (transfer.bytes.size >= transfer.expectedLength) {
+                    pending.remove(ecu)
+                    completed += EcuMessage(
+                        ecuAddress = ecu,
+                        payload = transfer.bytes.take(transfer.expectedLength).toByteArrayFromInts(),
+                        framing = transfer.framing,
+                        sequenceError = transfer.sequenceError
+                    )
+                }
+            }
+        }
+    }
+
+    private fun isLegacyHeader(bytes: List<Int>): Boolean {
+        val b0 = bytes[0]
+        val b1 = bytes[1]
+        // J1850 PWM (41 6B), J1850 VPW / ISO 9141-2 (48 6B), KWP2000 (8x F1 / Cx F1),
+        // or ISO frames addressed to tester 0xF1 carrying an OBD response SID.
+        val isObdResponsePayload = bytes[3] in 0x41..0x4A || bytes[3] == 0x7F
+        return (b0 == 0x41 && b1 == 0x6B) ||
+            (b0 == 0x48 && b1 == 0x6B) ||
+            ((b0 and 0xF0) == 0x80 && b1 == 0xF1) ||
+            ((b0 and 0xF0) == 0xC0 && b1 == 0xF1) ||
+            (b1 == 0xF1 && b0 !in 0x41..0x4A && isObdResponsePayload)
+    }
+
+    private fun isValidLegacyChecksum(bytes: List<Int>): Boolean {
+        if (bytes.size < 2) return false
+        var sum = 0
+        for (i in 0 until bytes.size - 1) {
+            sum += bytes[i]
+        }
+        if ((sum and 0xFF) == bytes.last()) {
+            return true
+        }
+        val b0 = bytes[0]
+        val b1 = bytes[1]
+        if ((b0 == 0x41 && b1 == 0x6B) || (b0 == 0x48 && b1 == 0x6B)) {
+            return isValidJ1850Crc8(bytes)
+        }
+        return false
+    }
+
+    private fun isValidJ1850Crc8(bytes: List<Int>): Boolean {
+        var crc = 0xFF
+        for (i in 0 until bytes.size - 1) {
+            crc = crc xor (bytes[i] and 0xFF)
+            repeat(8) {
+                crc = if ((crc and 0x80) != 0) {
+                    ((crc shl 1) xor 0x1D) and 0xFF
+                } else {
+                    (crc shl 1) and 0xFF
+                }
+            }
+        }
+        return (crc xor 0xFF) == (bytes.last() and 0xFF)
+    }
+
+    private fun orderPrimaryEcuFirst(messages: List<EcuMessage>): List<EcuMessage> {
+        if (messages.size <= 1) return messages
+        return messages.sortedBy { msg ->
+            when {
+                msg.ecuAddress == "7E8" || msg.ecuAddress.endsWith("F110") || msg.ecuAddress == "10" -> 0
+                msg.ecuAddress == "7E9" || msg.ecuAddress.endsWith("F118") || msg.ecuAddress == "18" -> 1
+                else -> 2
+            }
+        }
+    }
+
+    private fun parseFlexibleHexBytes(text: String): List<Int>? {
+        val compact = text.replace(" ", "")
+        if (compact.isEmpty()) return null
+        val tokens = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return if (tokens.size > 1) {
+            if (!tokens.all { hex2Regex.matches(it) }) null else tokens.map { it.toInt(16) }
+        } else {
+            parseCompactHexBytes(compact)
+        }
+    }
+
+    private fun parseCompactHexBytes(compact: String): List<Int>? {
+        if (compact.length < 2 || compact.length % 2 != 0 || !evenHexRegex.matches(compact)) {
+            return null
+        }
+        val out = ArrayList<Int>(compact.length / 2)
+        var i = 0
+        while (i < compact.length) {
+            out.add(compact.substring(i, i + 2).toInt(16))
+            i += 2
+        }
+        return out
+    }
+
+    private fun List<Int>.toByteArrayFromInts(): ByteArray =
+        ByteArray(size) { idx -> (this[idx] and 0xFF).toByte() }
+
+    private fun Int.toHex2(): String =
+        (this and 0xFF).toString(16).uppercase().padStart(2, '0')
+}

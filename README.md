@@ -1,0 +1,157 @@
+<div align="center">
+
+<img src="docs/assets/hero_banner.png" alt="kiviTunerOBD Banner" width="100%" />
+
+<h3>Independent, Offline-First Android OBD-II Diagnostics & Live Telemetry Monitor</h3>
+
+[![Android API 24+](https://img.shields.io/badge/Android-API%2024%2B%20(Target%2035)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
+[![Kotlin 2.2.21](https://img.shields.io/badge/Kotlin-2.2.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202026.06.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![Version 0.1.0](https://img.shields.io/badge/Release-v0.1.0-9560F5?style=flat-square)](CHANGELOG.md)
+[![Android CI](https://img.shields.io/badge/GitHub%20Actions-CI%20%26%20Release-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/android_release.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
+
+</div>
+
+---
+
+**kiviTunerOBD** is an offline-first Android OBD-II diagnostic suite and live telemetry monitor built in Kotlin and Jetpack Compose for ELM327-compatible adapters. It combines clean-room SAE J1979 / ISO 15765-2 / SAE J2012 decoding, multi-transport hardware support, native SQLite WAL logging, and a bilingual (**English** / **Bahasa Indonesia**) interface with a built-in protocol simulator.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/assets/screen_dashboard.png" alt="Dashboard Screen" /><br />
+      <b>Dashboard & Tachometer</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screen_live_data.png" alt="Live Data Screen" /><br />
+      <b>Live Data & Sparklines</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screen_diagnostics.png" alt="Trouble Codes Screen" /><br />
+      <b>DTC Scan (Mode 03/07/0A)</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screen_settings_guide.png" alt="Settings & Language Screen" /><br />
+      <b>Bilingual Settings & Guide</b>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Key Capabilities
+
+- **4 Hardware Transports + Built-in ECU Simulator**
+  - **Bluetooth Classic (SPP / RFCOMM)**: 3-stage socket fallback and connection settling.
+  - **BLE GATT**: Unfiltered OBD discovery supporting `FFF0`, `FFE0`, `FF00`, `18F0`, `ISSC`, and Nordic UART profiles with MTU 247 negotiation.
+  - **USB OTG Serial**: Native Android USB Host driver for FTDI, CP210x, CH340/CH341, PL2303, and CDC-ACM cables with `ATI` auto-baud probing.
+  - **Wi-Fi TCP**: Connects to `192.168.0.10:35000` (and custom endpoints) explicitly bound to `TRANSPORT_WIFI` so cellular data stays active without breaking OBD sockets.
+  - **Connection Diagnostics & Simulator**: Inspects adapter firmware, OBD Pin-16 voltage, responding ECUs, ATQQ clone behavior, AT command traces, plus 5 virtual profiles (`CAN 11-bit Live Drive`, `CAN 29-bit`, `Legacy ISO 9141-2`, `Low Pin-16 Voltage`, `Fake-OK Clone`).
+- **Complete Generic OBD-II Diagnostics (Modes 01 to 0A)**
+  - Multi-ECU ISO-TP frame reassembly (`CAN 11-bit`, `CAN 29-bit`, `ISO 9141-2`, `KWP2000`, `J1850 PWM/VPW`).
+  - Mode `03` / `07` / `0A` Trouble Code scanning & confirmed Mode `04` clearing.
+  - Mode `02` Freeze Frame snapshot, Mode `01` (`0101` / `0141`) Spark & Compression Readiness, Mode `06` On-Board Monitors, Mode `05` Legacy O2 Tests, and Mode `09` VIN / Calibration ID / CVN / ECU Name / IPT counters.
+- **High-Rate Live Telemetry & Offline Storage**
+  - `List` (Min / Avg / Max + sparklines), `Graph` (multi-parameter live line charts), `Gauge` (arc/bar), and `Record` views with priority PID pinning and CAN batching.
+  - Native Android SQLite WAL database (`kivituner_obd.db`) storing vehicles, diagnostic reports, DTC history, batched telemetry recordings, timeline playback (`1x`/`2x`/`4x`), auto-retention rules, and aligned CSV exports via Android Storage Access Framework (SAF).
+- **Bilingual UI & Illustrated In-App Guide**
+  - Instant switching between **English** and **Bahasa Indonesia**, persisted durably in SQLite (`app_settings` table) across app restarts.
+  - Lightweight illustrated **How to Use / Panduan Penggunaan** guide drawn via native Compose `Canvas` diagrams (zero extra raster image bloat).
+
+---
+
+## Tech Stack
+
+| Layer | Library / Tool | Version |
+|---|---|---|
+| Language | Kotlin | `2.2.21` |
+| Build Plugin | Android Gradle Plugin (AGP) | `8.9.3` (Gradle `8.11.1`) |
+| Android SDK | `compileSdk` / `targetSdk` / `minSdk` | `35` / `35` / `24` |
+| UI Toolkit | Jetpack Compose BOM (`material3`, `ui`, `foundation`) | `2026.06.01` |
+| Navigation | Navigation Compose | `2.9.8` |
+| Lifecycle | AndroidX Lifecycle Runtime & ViewModel Compose | `2.10.0` |
+| Core & Activity | AndroidX Core KTX / Activity Compose | `1.16.0` / `1.10.1` |
+| Concurrency | Kotlinx Coroutines Android | `1.11.0` |
+| Persistence | Native Android SQLite WAL + DataStore Preferences | SQLite v2 / `1.3.0` |
+| Testing | JUnit 4 + Kotlinx Coroutines Test + Android Lint | `4.13.2` / `1.11.0` |
+
+---
+
+## Quick Start & Local Build
+
+Requirements:
+- **JDK 17** or **JDK 21** (`jvmTarget = JVM_17`)
+- **Android SDK** (`platforms;android-35`) with `ANDROID_HOME` configured (or `sdk.dir=...` set in a local, gitignored `local.properties`)
+
+Run source hygiene checks, JVM unit tests, Android Lint, debug APK, compact release APK, and release AAB:
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+./scripts/development/verify_local.sh
+```
+
+Or run Gradle targets directly:
+
+```bash
+./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease
+```
+
+---
+
+## Automated GitHub Actions Builds & APK Signing
+
+This repository includes preconfigured GitHub Actions workflows so compact R8-shrunk APKs are built automatically with no credentials stored in Git:
+
+- **CI Workflow** ([`.github/workflows/android_ci.yml`](.github/workflows/android_ci.yml)): Runs source hygiene, secret/path leak checks, JVM unit tests, Android Lint, and builds debug + release APKs on every push/PR to `main`.
+- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.1.0`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
+
+### Setting Up Release Signing Safely (Optional but Recommended)
+
+Android requires a cryptographic signature to install release APKs directly on devices. Generate your own upload/release keystore **outside** the repository and store it solely in **GitHub Repository Settings -> Secrets and variables -> Actions**:
+
+```bash
+keytool -genkeypair -v \
+  -keystore kivitunerobd-release.jks \
+  -alias kivitunerobd \
+  -keyalg RSA -keysize 2048 \
+  -validity 10000
+
+base64 -w 0 kivitunerobd-release.jks
+```
+
+Configure these 4 GitHub Actions secrets:
+
+| Secret Name | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Base64 output of `kivitunerobd-release.jks` |
+| `KIVITUNEROBD_KEYSTORE_PASSWORD` | Keystore password |
+| `KIVITUNEROBD_KEY_ALIAS` | Key alias (e.g. `kivitunerobd`) |
+| `KIVITUNEROBD_KEY_PASSWORD` | Key password |
+
+Never commit `.jks`, `.keystore`, `.p12`, `.pem`, `.env`, or `local.properties` files. When these secrets are omitted, GitHub Actions still builds a valid `-unsigned.apk` artifact for verification.
+
+---
+
+## Security & Privacy Highlights
+
+- `android:usesCleartextTraffic="false"` and `android:allowBackup="false"` enforced in `AndroidManifest.xml`.
+- Zero analytics SDKs, zero cloud uploads, and zero location tracking; sensor logs stay offline in SQLite WAL.
+- Parameterized SQLite statements (`SQLiteStatement` / bound `?` args) and strict ELM327 command/endpoint sanitization.
+- Release metadata stripping (`dependenciesInfo { includeInApk = false; includeInBundle = false }`, `vcsInfo { include = false }`).
+
+---
+
+## Documentation
+
+- [Design System & Visual Decisions](docs/design/design_system.md)
+- [UI Design Reference (Mobile & Tablet)](docs/designjson.md)
+- [ADR 0001: Project Foundation](docs/architecture/adr_0001_project_foundation.md)
+- [Open-Source Reference Audit](docs/research/obdmobile_analysis.md)
+- [Adapter Connectivity & Compatibility Report](docs/hardware/adapter_connectivity_report.md)
+- [Signing & Distribution Guide](docs/release/signing_and_distribution.md)
+- [Privacy Policy & Play Data Safety](docs/release/privacy_and_data_safety.md)
+- [Security & Performance Audit](docs/release/security_and_performance_audit.md)
+- [Changelog](CHANGELOG.md)

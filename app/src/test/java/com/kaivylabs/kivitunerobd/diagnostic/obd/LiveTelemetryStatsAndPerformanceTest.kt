@@ -1,0 +1,112 @@
+package com.kaivylabs.kivitunerobd.diagnostic.obd
+
+import com.kaivylabs.kivitunerobd.core.model.PollingRatePreset
+import com.kaivylabs.kivitunerobd.core.model.TemperatureUnit
+import com.kaivylabs.kivitunerobd.core.model.UnitPreferences
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Initializer
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmInitConfig
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
+import com.kaivylabs.kivitunerobd.diagnostic.pid.DecodedPidReading
+import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitKind
+import com.kaivylabs.kivitunerobd.transport.simulator.SimulatedElmTransport
+import com.kaivylabs.kivitunerobd.transport.simulator.SimulatorProfile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LiveTelemetryStatsAndPerformanceTest {
+
+    @Test
+    fun `store maintains O(1) min max average stats unit conversion and reset`() {
+        val store = LiveTelemetryStore()
+        store.startSession(setOf(0x0C, 0x05))
+
+        store.recordReadings(
+            listOf(
+                DecodedPidReading(0x0C, "7E8", 800.0, UnitKind.RPM, 1_000L),
+                DecodedPidReading(0x05, "7E8", 80.0, UnitKind.TEMP_C, 1_000L)
+            ),
+            sweepTimestampMs = 1_000L
+        )
+        store.recordReadings(
+            listOf(
+                DecodedPidReading(0x0C, "7E8", 2_000.0, UnitKind.RPM, 2_000L),
+                DecodedPidReading(0x05, "7E8", 100.0, UnitKind.TEMP_C, 2_000L)
+            ),
+            sweepTimestampMs = 2_000L
+        )
+        store.recordReadings(
+            listOf(DecodedPidReading(0x0C, "7E8", 1_400.0, UnitKind.RPM, 3_000L)),
+            sweepTimestampMs = 3_000L
+        )
+
+        val snap = store.snapshot()
+        assertTrue(snap.samplesPerSecond > 0.0)
+
+        val rpmStats = snap.statsFor(0x0C, UnitPreferences())!!
+        assertEquals(800.0, rpmStats.min, 0.01)
+        assertEquals(2_000.0, rpmStats.max, 0.01)
+        assertEquals(1_400.0, rpmStats.average, 0.01)
+        assertEquals(3, rpmStats.sampleCount)
+        assertEquals("RPM", rpmStats.unit)
+
+        val ectStatsF = snap.statsFor(0x05, UnitPreferences(temperature = TemperatureUnit.FAHRENHEIT))!!
+        assertEquals(176.0, ectStatsF.min, 0.01) // 80 C
+        assertEquals(212.0, ectStatsF.max, 0.01) // 100 C
+        assertEquals(194.0, ectStatsF.average, 0.01) // 90 C
+        assertEquals("°F", ectStatsF.unit)
+
+        store.resetSessionStats()
+        val afterReset = store.snapshot()
+        assertNull(afterReset.statsFor(0x0C, UnitPreferences()))
+        assertEquals(0.0, afterReset.samplesPerSecond, 0.001)
+        assertNotNull(afterReset.latestReadings[0x0C])
+    }
+
+    @Test
+    fun `polling engine applies dynamic presets and invokes decoded callback`() = runBlocking {
+        val transport = SimulatedElmTransport(SimulatorProfile.CAN11_DUAL_ECU)
+        transport.open()
+        val session = Elm327Session(transport)
+        val initRes = Elm327Initializer(session, ElmInitConfig(postResetDelayMs = 0L)).initialize("Sim")
+        assertTrue(initRes is ObdOutcome.Success)
+
+        val store = LiveTelemetryStore()
+        store.startSession(setOf(0x0C, 0x05, 0x0D))
+
+        val decodedEvents = mutableListOf<DecodedPidReading>()
+        val engine = LivePollingEngine(
+            session = session,
+            protocol = ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
+            store = store,
+            onReadingsDecoded = { list ->
+                synchronized(decodedEvents) {
+                    decodedEvents += list
+                }
+            }
+        )
+        engine.updatePollingConfig(PollingRatePreset.PERFORMANCE, enableMultiPid = false)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        engine.start(scope)
+        delay(350L)
+        engine.updatePollingConfig(PollingRatePreset.ECONOMY, enableMultiPid = true)
+        delay(200L)
+        engine.stop()
+        scope.cancel()
+        transport.close()
+
+        assertTrue("Expected decoded readings via callback", decodedEvents.isNotEmpty())
+        assertTrue(engine.snapshot.value.statsByPid.isNotEmpty())
+    }
+}

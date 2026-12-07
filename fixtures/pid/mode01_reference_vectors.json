@@ -1,0 +1,17 @@
+{
+  "mode": "01",
+  "vectors": [
+    { "pid": "04", "raw": "7E8 03 41 04 80", "expected": 50.196, "unit": "%" },
+    { "pid": "05", "raw": "7E8 03 41 05 80", "expected": 88.0, "unit": "C" },
+    { "pid": "06", "raw": "7E8 03 41 06 7D", "expected": -2.34375, "unit": "%" },
+    { "pid": "07", "raw": "7E8 03 41 07 84", "expected": 3.125, "unit": "%" },
+    { "pid": "0B", "raw": "7E8 03 41 0B 20", "expected": 32.0, "unit": "kPa" },
+    { "pid": "0C", "raw": "7E8 04 41 0C 0B B8", "expected": 750.0, "unit": "RPM" },
+    { "pid": "0D", "raw": "7E8 03 41 0D 50", "expected": 80.0, "unit": "km/h" },
+    { "pid": "0F", "raw": "7E8 03 41 0F 4A", "expected": 34.0, "unit": "C" },
+    { "pid": "10", "raw": "7E8 04 41 10 01 18", "expected": 2.8, "unit": "g/s" },
+    { "pid": "11", "raw": "7E8 03 41 11 1C", "expected": 10.980, "unit": "%" },
+    { "pid": "32", "raw": "7E8 04 41 32 FF F0", "expected": -4.0, "unit": "Pa" },
+    { "pid": "42", "raw": "7E8 04 41 42 37 78", "expected": 14.2, "unit": "V" }
+  ]
+}

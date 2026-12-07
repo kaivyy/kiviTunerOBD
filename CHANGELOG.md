@@ -1,0 +1,132 @@
+# Changelog
+
+## [0.1.0] - 2026-12-07 (First Public GitHub Release)
+
+### Added
+- Bilingual UI (**English** and **Bahasa Indonesia**) persisted across app restarts in SQLite `kivituner_obd.db` (`app_settings` table, schema v2) with a uniform Settings language selector.
+- Illustrated offline **How to Use / Panduan Penggunaan** guide with custom Compose `Canvas` vector diagrams, a full breakdown of every app menu and feature, and expandable troubleshooting cards.
+- Clear bilingual explanations across **Connection Diagnostics** (adapter check + clone ATQQ detection + AT command trace) and all 5 **Protocol Simulator** profiles.
+- Updated Android build stack (`AGP 8.9.3`, `Kotlin 2.2.21`, `Compose BOM 2026.06.01`, `Navigation 2.9.8`, `Lifecycle 2.10.0`, `DataStore 1.3.0`, `Coroutines 1.11.0`) with compact R8-shrunk release packaging (`localeFilters`, `vcsInfo = false`, META-INF exclusions) and automated GitHub Actions release builds.
+
+### Polished
+- Hardware backdrop blur (`RenderEffect` + `DstIn` gradient mask on Android 12+) with progressive dark gradient veil behind the floating bottom navigation pill.
+- Automotive tachometer `0..8` scale numerals, smooth Gaussian glow + tapered pointer needle, and automatic font-size clamping above `10,000 RPM`.
+- Uniform Settings pill sizing across Language, Appearance, and Measurement Units plus centered mobile Dashboard sensor cards.
+- Eliminated Trouble Codes rescan layout jump and Scan History expand/collapse flicker with smooth `AnimatedVisibility` and preloaded per-session DTC queries.
+
+## [0.8.4] - 2026-12-06 (Unified Pill Buttons, Smoked Glass Navbar & Glitch-Free Transitions)
+
+### Fixed
+- Eliminated the Diagnostics -> sub-page visual jump and "Share Report" top-edge glitch by embedding `KiviTopHeader` inside each top-level tab (`TopLevelTabHost`) instead of toggling it above `NavHost`, setting `exitTransition = ExitTransition.None`, and deferring initial Mode 03/02/01/06/05 queries to `LaunchedEffect(Unit)` inside each sub-page.
+- Removed white/grey specular and rim overlays from `KiviBottomNavigation`, replacing them with dense dark glassmorphism (`0xF6141622` -> `0xF20C0E17`, graphite-indigo border `#2B2D40` -> `#1A1C2B`).
+
+### Changed
+- Standardized `KiviPrimaryButton`, `KiviSecondaryButton`, `KiviDangerButton`, and new `KiviDangerOutlineButton` defaults to `compact = true` (`38.dp`) and `pill = true` (`CircleShape`), aligning `HonestStatusBanner`, `VehicleProfileCard`, `DiagnosticsScreen`, `SettingsScreen` accent/unit toggles, USB baud chips, and `HistoryChip` badges with Live Data's compact full-rounded style.
+
+## [0.8.3] - 2026-12-06 (Sliding Navbar Capsule, Dashboard Sensor Icons & Branding Alignment)
+
+### Added
+- Replaced Android adaptive launcher icons (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) and top-header `KiviIcons.BrandK` with the official kiviTuner forged-carbon KT telemetry mark.
+- Added minimal automotive sensor stroke icons (`Thermometer`, `Wind`, `Zap`, `Droplet`, `Sliders`, `Filter`) to `KiviIcons` and wired `(icon) ABBR` headers with readings underneath across Dashboard `SensorMetricCard` and `CompactBottomMetricCard`.
+- Added `compact: Boolean = false` (`38.dp`) and `pill: Boolean = false` (`CircleShape`) options to `KiviPrimaryButton`, `KiviSecondaryButton`, and `KiviDangerButton`.
+
+### Changed
+- Upgraded `KiviBottomNavigation` with a continuous spring-animated sliding active pill capsule indicator (`animateDpAsState` + `animateFloatAsState` + `animateColorAsState`) across tabs.
+- Enlarged Dashboard `TachometerGauge` (`296.dp` compact / `304.dp` medium / `348.dp` expanded) with multi-layer OLED arc glow, luminous tip beacon, and `54.sp` glowing center RPM readout.
+- Removed redundant top page titles and descriptive clutter across `DiagnosticsScreen`, `LiveDataScreen`, `VehicleScreen`, and `SettingsScreen`.
+- Upgraded `LiveDataScreen` controls to full-rounded compact pills slimmer than the bottom navbar (`38.dp` sliding mode pill bar, `38.dp` `CircleShape` `BasicTextField` PID search bar paired with a `38.dp` `CircleShape` `Filter` icon toggle for collapsible `32.dp` category pills, `32.dp` action/gauge-style pills, and `38.dp` full-rounded Record buttons).
+- Fixed long text collisions in `VehicleScreen` by weighting profile headers with ellipsis wrapping and stacking `IdentityRow` label/value pairs vertically.
+
+## [0.8.2] - 2026-12-06 (Live Telemetry Race Fix & Navbar Polish)
+
+### Fixed
+- Fixed race condition in `ConnectionCoordinator` where `ConnectionState.SessionReady` emitted before `initReport` was published, which caused `AppContainer.startDiscoveryAndPolling()` to return early without starting `LivePollingEngine`.
+- Moved adapter connection/disconnection lifecycles in `BluetoothClassicScreen`, `BleAdapterScreen`, `UsbOtgScreen`, `WifiTcpScreen`, and `ConnectionDiagnosticsScreen` onto app-scoped `AppContainer.connectAdapterAsync` / `disconnectAdapter` so navigating back to Dashboard does not cancel an active connect job.
+- Enabled PID `0x10` (MAF) and `0x5C` (Engine Oil Temp) bits in `SimulatedElmTransport` CAN 11-bit `0100`/`0140` discovery bitmaps so all Dashboard live gauges populate.
+- Eliminated `NavHost` crossfade ghosting on tab switches (`EnterTransition.None` / `ExitTransition.None` with opaque top-level screen backgrounds) and added slide transitions for sub-pages.
+
+### Changed
+- Kept `KiviBottomNavigation` persistently visible on all top-level and sub-page routes, reduced its vertical height to a slimmer `56.dp` compact / `60.dp` expanded floating pill bar, increased frosted glass opacity, widened the active tab pill capsule with animated weighting so active labels never truncate, and added matching bottom scroll clearance to `KiviSubpageScaffold`.
+- Removed circular card background and border from the `KiviSubpageScaffold` back button.
+
+## [0.8.1] - 2026-12-06 (Mobile UX & Live Simulator Polish)
+
+### Changed
+- Redesigned `KiviBottomNavigation` as a transparent-hosted, full-rounded pill floating bottom bar with dark glassmorphism layers and `CircleShape` active capsule styling.
+- Converted Diagnostics, Scan History, Session Playback, Vehicle Editor, Storage Management, Adapter Setup (Bluetooth Classic, BLE, USB OTG, Wi-Fi), Protocol Picker, Connection Diagnostics, Live Polling Settings, and Settings Info from nested popups into dedicated full-page sub-screens with `KiviSubpageScaffold` and back navigation (retaining confirmation dialogs only for destructive clears).
+- Standardized primary/secondary/danger buttons (`KiviPrimaryButton`, `KiviSecondaryButton`, `KiviDangerButton`) with uniform `48.dp` height, single-line no-wrap labels, and equal-height paired metric/gauge rows (`IntrinsicSize.Max`).
+- Added dynamic 28-second drive-cycle live telemetry generation and multi-PID CAN11 ISO-TP responses to `SimulatedElmTransport` plus smooth animated RPM arc sweeps in `TachometerGauge`.
+
+## [0.8.0] - 2026-12-06 (Phase 8: Release & Optimization)
+
+### Added & Hardened
+- Enforced `android:usesCleartextTraffic="false"`, `android:allowBackup="false"`, API-scoped `data_extraction_rules.xml` & `backup_rules.xml`, `singleTop` launch mode, adaptive `<monochrome>` launcher icons, and `USB_DEVICE_ATTACHED` filter wiring in `AndroidManifest.xml`.
+- Removed unreachable legacy dialog branches and updated release `versionName` to `0.8.0`.
+- Expanded `scripts/development/verify_local.sh` with source hygiene checks, JVM unit tests, Android Lint, debug/release APKs, and release AAB bundle verification.
+- Published `docs/release/privacy_and_data_safety.md`, `docs/release/security_and_performance_audit.md`, and updated `README.md`.
+
+## [0.7.0] - 2026-12-06 (Phase 7: Additional Transports)
+
+### Added
+- Native Android USB OTG serial driver (`UsbSerialTransport`, `UsbOtgScanner`, `UsbSerialChip`, `UsbAutoBaudProber`) supporting FTDI, CP210x, CH340/CH341/CH9102, PL2303, and CDC-ACM adapters with explicit `ACTION_USB_PERMISSION` handling, unplug detection, FTDI 2-byte status stripping, and `ATI` auto-baud probing.
+- Added `res/xml/usb_device_filter.xml` covering supported USB-to-OBD chipsets.
+- Wi-Fi TCP ELM327 adapter transport (`WifiTcpTransport`, `WifiEndpointValidator`) binding sockets directly to active `TRANSPORT_WIFI` `Network` interfaces (ignoring `NET_CAPABILITY_INTERNET`) so local no-internet OBD access points bypass cellular routing.
+- Added `UsbOtgDialog` and `WifiTcpDialog` in `SettingsScreen` and wired `ConnectionTarget.UsbSerial` / `ConnectionTarget.WifiTcp` through `AppContainer`.
+- Unit tests (`UsbSerialChipAndAutoBaudTest`, `WifiEndpointAndTcpTransportTest`) and updated `docs/hardware/adapter_connectivity_report.md`.
+
+## [0.6.0] - 2026-12-06 (Phase 6: Advanced Live Monitoring)
+
+### Added
+- Configurable live polling rate presets (`PollingRatePreset`: Battery Saver, Balanced, High Frequency) and CAN multi-PID batching toggle persisted in `UserPreferencesStore`.
+- Persisted focus-pinned PID selections (`pinnedLivePids`) across app restarts with 1-tap `Clear Pins` control.
+- O(1) per-PID session Min / Avg / Max tracking (`PidSessionStats`) and rolling 10-second live throughput readout (`Hz`) in `LiveTelemetryStore` with `Reset Min/Max` action.
+- Throttled UI state emissions (~15 Hz ceiling) in `LivePollingEngine` decoupled from 100% immediate sample recording.
+- `CompactBarGauge` gauge style alongside `CompactArcGauge`, centered flat-line rendering for constant traces, and up to 6-channel `MultiParameterLineChart` with Min/Max legend ranges.
+- Unit tests (`LiveTelemetryStatsAndPerformanceTest`).
+
+## [0.5.0] - 2026-12-06 (Phase 5: Storage & History)
+
+### Added
+- Native Android SQLite WAL database (`KiviDatabaseHelper`, schema v1) storing `vehicles`, `adapter_profiles`, `diagnostic_sessions`, `dtc_history`, and `live_data_logs` with foreign-key cascading and indexed queries (`SqliteStorageRepository`).
+- Pure-Kotlin batched `TelemetrySessionRecorder` collecting decoded Mode 01 samples asynchronously without blocking polling loops.
+- Streaming RFC-4180 timestamp-aligned CSV exporter (`CsvSessionExporter`) using SAF `CreateDocument`, maintaining column alignment on sparse PIDs and converting units dynamically.
+- Offline session playback engine (`SessionPlaybackBuilder` + `SessionPlaybackDialog`) with timeline scrub slider, `1x`/`2x`/`4x` speed selector, and multi-parameter charting.
+- Scan history explorer (`ScanHistoryDialog`), SQLite storage footprint and retention manager (`StorageManagementDialog` + `DataRetentionPolicy`), and `LiveDataViewMode.RECORD` workflow.
+- Unit tests (`CsvSessionExporterTest`, `TelemetrySessionRecorderTest`, `SessionPlaybackAndRetentionTest`).
+
+## [0.4.0] - 2026-12-06 (Phase 4: Core Diagnostics)
+
+### Added
+- Cooperative pure-Kotlin `DiagnosticService` (`Mode 01 0101/0141` Readiness, `Mode 02` Freeze Frame, `Mode 03/07/0A` Stored/Pending/Permanent DTCs, `Mode 04` confirmed clear with auto-rescan, `Mode 05` Legacy O2 sensor tests, `Mode 06` CAN On-Board Monitors, and `Mode 09` VIN/CALID/CVN/ECU Names) running inside `Elm327Session.withPollingSuspended`.
+- Plain-text shareable diagnostic report builder (`DiagnosticReportFormatter`) with explicit `SIMULATED SESSION` notices.
+- `AppContainer` `DiagnosticSnapshot` state management syncing live ECU identity metadata into `VehicleProfile` and displaying 1-second freshness updates on `DashboardScreen`.
+- Modal diagnostic result viewers (`DiagnosticResultSheets`), Android `ACTION_SEND` report sharing in `DiagnosticsScreen`, and live Mode 09 reader action in `VehicleScreen`.
+- Unit tests (`DiagnosticServiceTest`, `DiagnosticReportFormatterTest`).
+
+## [0.3.0] - 2026-12-06 (Phase 3: Live Data)
+
+### Added
+- Mode 01 multi-block supported PID discovery (`PidDiscoveryService`) merging ECU bitmaps across `0100..01C0`.
+- Weighted age priority scheduler (`PriorityPollScheduler`) and cooperative `LivePollingEngine` with optional CAN multi-PID batching, automatic single-PID fallback, 3-strike unsupported PID drop, periodic `ATRV` sampling, and bounded 90-sample rolling history (`LiveTelemetryStore`).
+- Freshness and stale-data gating (`Available`, `Stale`, `Unsupported`, `Unavailable`) wired live into `DashboardScreen` (with sparklines and pin-16 voltage fallback) and `LiveDataScreen` (`List`, `Graph`, `Gauge`, `Record`, category filters, and PID search).
+- Custom Compose `Canvas` `CompactArcGauge`, `InlineSparkline`, and `MultiParameterLineChart`.
+- `FLAG_KEEP_SCREEN_ON` wake handling while vehicle sessions are active and timeout/cancellation hardening in `BluetoothClassicTransport` and `BleGattTransport`.
+- Unit tests (`PidDiscoveryServiceTest`, `PriorityPollSchedulerTest`, `LivePollingEngineTest`).
+
+## [0.2.0] - 2026-12-06 (Phase 2: Android Connectivity)
+
+### Added
+- Bluetooth Classic SPP transport (`BluetoothClassicTransport`) with 3-stage RFCOMM fallback and timeout socket cleanup.
+- Bluetooth Classic paired/nearby scanner (`BluetoothClassicScanner`) and Android 12+ / legacy permission helper (`BluetoothPermissions`).
+- BLE GATT transport (`BleGattTransport`) and unfiltered ranked scanner (`BleScanner`) supporting FFF0, FFE0, 18F0, ISSC, Nordic UART, Microchip, Telit, and generic fallback profiles with 20-byte chunking and CCCD confirmation.
+- Pure-Kotlin `ConnectionCoordinator` with bounded reconnects, capability verification, command traces, and explicit `SIMULATED` session labeling.
+- Settings adapter dialogs (`BluetoothClassicDialog`, `BleAdapterDialog`, `ProtocolPickerDialog`, `ConnectionDiagnosticsDialog`) and persisted preferred OBD protocol.
+- Grouped legacy multi-frame Mode 09 decoding per ECU in `VehicleInfoDecoder`.
+- Unit tests (`BleGattProfileTest`, `ObdDeviceRankerTest`, `ConnectionCoordinatorTest`) and `docs/hardware/adapter_connectivity_report.md`.
+
+## [0.1.0] - 2026-12-06 (Phase 0 & Phase 1)
+
+### Added
+- Independent Git repository and Gradle Kotlin DSL Android project (`com.kaivylabs.kivitunerobd`).
+- Responsive Jetpack Compose dark-graphite design system supporting Compact, Medium, and Expanded layouts.
+- Pure-Kotlin ELM327 session/initializer, unified 5-format ISO-TP reassembler, PID/DTC/Readiness/Freeze Frame/Mode 05/Mode 06/Mode 09 decoders, protocol fixtures, and deterministic byte-stream simulator.

@@ -1,0 +1,35 @@
+# Security & Performance Audit
+
+## 1. Security Posture Checklist
+
+- **Zero Secrets in Repository**: Release signing is read strictly from CI environment variables (`KIVITUNEROBD_KEYSTORE_PATH`, `KIVITUNEROBD_KEYSTORE_PASSWORD`, `KIVITUNEROBD_KEY_ALIAS`, `KIVITUNEROBD_KEY_PASSWORD`) in `app/build.gradle.kts`. `*.jks`, `*.keystore`, `*.p12`, `*.pem`, `secrets*`, and `signing.properties` are gitignored.
+- **No Unintended Cleartext HTTP**: `android:usesCleartextTraffic="false"` is enforced in `AndroidManifest.xml`; Wi-Fi ELM327 communication uses raw local TCP sockets bound to `TRANSPORT_WIFI`.
+- **Backup Hardening**: `android:allowBackup="false"`, `res/xml/data_extraction_rules.xml`, and `res/xml/backup_rules.xml` prevent local VIN/diagnostic history extraction via cloud backup or USB ADB backup.
+- **Component & Broadcast Scoping**:
+  - Single exported launcher activity (`MainActivity`, `launchMode="singleTop"`).
+  - Runtime `BroadcastReceiver` registrations (Bluetooth discovery, USB permission, USB detach) use `ContextCompat.RECEIVER_NOT_EXPORTED` and unregister inside `finally`/`close()`.
+  - `PendingIntent` instances use explicit package targeting (`setPackage(context.packageName)`) with `FLAG_MUTABLE` only where `UsbManager` must populate extra permission fields.
+- **SQL Injection Prevention**: Every SQLite query and statement in `SqliteStorageRepository` uses bound `?` parameters and compiled `SQLiteStatement` bindings; zero raw string concatenation of user or ECU strings into SQL.
+- **Input & Protocol Boundary Defenses**:
+  - `Elm327Session` sanitizes outgoing commands (non-empty, `<= 128` chars, strips/blocks `\r`/`\n` injection) and enforces strict half-duplex `Mutex` serialization.
+  - `WifiEndpointValidator` validates hostnames/IPv4 strings and rejects ports outside `1..65535` and whitespace/control characters.
+  - ISO-TP, Mode 01-0A, and J2012 decoders operate on bounds-checked arrays with explicit negative-outcome types (`ObdOutcome`), never crashing on malformed adapter responses.
+- **Hardened Release Packaging**: `dependenciesInfo { includeInApk = false; includeInBundle = false }`, `vcsInfo { include = false }`, `localeFilters` (`en`, `in`, `id`), and `packaging.resources.excludes` strip VCS/dependency metadata and extra locale resources to keep GitHub Release APKs under ~2 MB.
+
+## 2. Performance & Footprint Design
+
+- **R8 & Resource Shrinking**: `isMinifyEnabled = true` and `isShrinkResources = true` enabled on `release` build type, stripping debug `android.util.Log` calls via `proguard-rules.pro`.
+- **Low Memory / Bounded Buffers**:
+  - `LiveTelemetryStore` caps chart ring buffers at 90 samples per PID and updates Min/Avg/Max statistics in O(1) time without full-array scans.
+  - `LivePollingEngine` decouples raw ECU acquisition from Jetpack Compose rendering via a ~15 Hz (`65 ms`) UI emission throttle while immediately enqueueing 100% of decoded samples for SQLite recording.
+  - `TelemetrySessionRecorder` buffers in memory and flushes batches inside single SQLite WAL transactions on `Dispatchers.IO`.
+  - `CsvSessionExporter` streams large sessions using keyset SQLite pagination (`id > ? LIMIT 500`) without holding full logs in RAM.
+
+## 3. Verification Posture (`v0.1.0`)
+
+Verified via `./scripts/development/verify_local.sh`:
+
+- **Source Hygiene & Leak Checks**: `0` em dashes, `0` NUL bytes, `0` unresolved `TODO`/`FIXME` placeholders in `app/src`, and `0` local workstation paths, private keys, or secret tokens in tracked files.
+- **Unit Tests (`testDebugUnitTest`)**: Exhaustive J2012 DTC, Mode 01-0A, ISO-TP fuzzer, transport, storage, UI typography, and bilingual localization tests.
+- **Android Lint (`lintDebug`)**: `0` errors and `0` non-dependency warnings.
+- **Release Optimization**: R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), locale filtering (`en`, `in`, `id`), and META-INF trimming keep release APKs compact (~1.6 MB).

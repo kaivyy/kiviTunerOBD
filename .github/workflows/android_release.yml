@@ -1,0 +1,97 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Resolve release tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Building release ${TAG}"
+
+      - name: Run unit tests and Android Lint
+        run: ./gradlew testDebugUnitTest lintDebug --no-daemon
+
+      - name: Decode release keystore from GitHub Secrets if configured
+        id: keystore
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | tr -d '\n\r' | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KIVITUNEROBD_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build R8-shrunk Release APK and AAB
+        env:
+          KIVITUNEROBD_KEYSTORE_PASSWORD: ${{ secrets.KIVITUNEROBD_KEYSTORE_PASSWORD }}
+          KIVITUNEROBD_KEY_ALIAS: ${{ secrets.KIVITUNEROBD_KEY_ALIAS }}
+          KIVITUNEROBD_KEY_PASSWORD: ${{ secrets.KIVITUNEROBD_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease bundleRelease --no-daemon
+
+      - name: Remove temporary keystore from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Package versioned release files and SHA-256 checksums
+        run: |
+          rm -rf release_artifacts
+          mkdir -p release_artifacts
+          if [ "${{ steps.keystore.outputs.signed }}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "release_artifacts/kiviTunerOBD-${RELEASE_TAG}-signed.apk"
+          else
+            cp app/build/outputs/apk/release/*.apk "release_artifacts/kiviTunerOBD-${RELEASE_TAG}-unsigned.apk"
+          fi
+          cp app/build/outputs/bundle/release/*.aab "release_artifacts/kiviTunerOBD-${RELEASE_TAG}.aab"
+          cd release_artifacts
+          sha256sum * > SHA256SUMS.txt
+          {
+            echo "### Release ${RELEASE_TAG} (Signed: ${{ steps.keystore.outputs.signed }})"
+            ls -lh .
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiviTunerOBD-${{ env.RELEASE_TAG }}
+          path: release_artifacts/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release_artifacts/*
+          generate_release_notes: true
