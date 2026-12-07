@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.0] - 2026-12-07 (Multi-Vehicle Protocols, SQLite Anti-Bloat v3 & UI/Concurrency Hardening)
+
+### Added
+- Multi-vehicle diagnostic suite covering JDM **JOBD** (Mode `21`/`13`/`18`), **UDS ISO 14229** & EV/BMS telemetry (`0x10`/`0x22`/`0x19 02`/`0x14`/`0x3E`), **GM ALDL 8192** (Opel Blazer Mode `01` telemetry + malfunction masks), **SAE J1939-73** (`DM1`/`DM2` SPN/FMI), **Direct USB K-Line** (`KWP2000`, `KW1281`, `DS2`, `Consult I`), and **DoIP ISO 13400-2**.
+- Bounded (512 KB) custom protocol importers for TunerPro `.adx` XML and `OBDb` JSON signalsets persisted in SQLite (`custom_protocol_profiles`, `custom_pid_definitions`) plus a `DoipTcpScreen` transport configuration screen.
+- Expanded `SimulatedElmTransport` from 5 to 10 virtual ECU profiles (`JOBD K-Line`, `UDS / EV BMS`, `Opel Blazer GM ALDL 8192`, `Heavy-Duty J1939 Diesel`, `Motorcycle Euro 5 / K-Line`) and updated bilingual *How to Use* diagrams and protocol documentation (`docs/research/multi_vehicle_protocols.md`).
+- SQLite Schema v3 anti-bloat hardening: `auto_vacuum = INCREMENTAL`, 4 MB WAL checkpoint cap (`wal_autocheckpoint`), 500 ms identical-value telemetry deduplication, and automated retention cleanup.
+- Durable USB OTG (`baudRate`, `wireMode`) and Wi-Fi TCP (`host`, `port`) settings (`TransportSettings.kt` + SQLite `app_settings`) so adapter selections survive navigation and app restarts.
+
+### Fixed
+- Stabilized Diagnostics "Share Report" bottom-sheet inset transitions (`stableStatusBarsPadding`, `stableNavigationBarsPadding`, focus/resume-gated blur backdrop) to eliminate top-edge chrome glitches, and unified all Vehicle & Protocol form inputs on `KiviTextField` while tidying `UsbOtgScreen` buttons.
+- Hardened protocol framing and polling recovery (`RawSerialProtocolBridge`, `Elm327Session`, `LiveTelemetryStore.replaceDynamicSupportedPids`), startup user-mutation guards in `AppContainer`, serialized recording/session persistence mutexes, atomic `launchDiagnostic` busy gating, and UI clock/selection synchronization across all screens.
+
+### Verified
+- Local Gradle verification passed with `32` test suites (`107` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 2`, `versionName = "0.2.0"`).
+
 ## [0.1.0] - 2026-12-07 (First Public GitHub Release)
 
 ### Added

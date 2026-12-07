@@ -14,6 +14,7 @@
   - `Elm327Session` sanitizes outgoing commands (non-empty, `<= 128` chars, strips/blocks `\r`/`\n` injection) and enforces strict half-duplex `Mutex` serialization.
   - `WifiEndpointValidator` validates hostnames/IPv4 strings and rejects ports outside `1..65535` and whitespace/control characters.
   - ISO-TP, Mode 01-0A, and J2012 decoders operate on bounds-checked arrays with explicit negative-outcome types (`ObdOutcome`), never crashing on malformed adapter responses.
+  - Custom definition importers (`OBDb` JSON and TunerPro `.adx` XML) enforce a strict 512 KB size ceiling and disable XML external entities (XXE), while UDS, JOBD, J1939, DoIP, and GM ALDL handlers enforce non-destructive read/clear boundaries (zero flash writes or seed-key cracking).
 - **Hardened Release Packaging**: `dependenciesInfo { includeInApk = false; includeInBundle = false }`, `vcsInfo { include = false }`, `localeFilters` (`en`, `in`, `id`), and `packaging.resources.excludes` strip VCS/dependency metadata and extra locale resources to keep GitHub Release APKs under ~2 MB.
 
 ## 2. Performance & Footprint Design
@@ -24,12 +25,13 @@
   - `LivePollingEngine` decouples raw ECU acquisition from Jetpack Compose rendering via a ~15 Hz (`65 ms`) UI emission throttle while immediately enqueueing 100% of decoded samples for SQLite recording.
   - `TelemetrySessionRecorder` buffers in memory and flushes batches inside single SQLite WAL transactions on `Dispatchers.IO`.
   - `CsvSessionExporter` streams large sessions using keyset SQLite pagination (`id > ? LIMIT 500`) without holding full logs in RAM.
+- **SQLite Anti-Bloat (Schema v3)**: `KiviDatabaseHelper` configures `auto_vacuum = INCREMENTAL`, caps WAL growth (`journal_size_limit = 4 MB`, periodic checkpointing), applies 500 ms identical-value telemetry deduplication in `TelemetrySessionRecorder`, and runs `DataRetentionPolicy` pruning cleanly without blocking live polling.
 
-## 3. Verification Posture (`v0.1.0`)
+## 3. Verification Posture (`v0.2.0`)
 
 Verified via `./scripts/development/verify_local.sh`:
 
 - **Source Hygiene & Leak Checks**: `0` em dashes, `0` NUL bytes, `0` unresolved `TODO`/`FIXME` placeholders in `app/src`, and `0` local workstation paths, private keys, or secret tokens in tracked files.
-- **Unit Tests (`testDebugUnitTest`)**: Exhaustive J2012 DTC, Mode 01-0A, ISO-TP fuzzer, transport, storage, UI typography, and bilingual localization tests.
-- **Android Lint (`lintDebug`)**: `0` errors and `0` non-dependency warnings.
-- **Release Optimization**: R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), locale filtering (`en`, `in`, `id`), and META-INF trimming keep release APKs compact (~1.6 MB).
+- **Unit Tests (`testDebugUnitTest`)**: `32` suites / `107` JVM unit tests covering J2012 DTC, Mode 01-0A, ISO-TP fuzzer, multi-vehicle protocols (JOBD, UDS/EV, GM ALDL, J1939, Direct K-Line, DoIP, OBDb/.adx), transports, persistent transport settings, storage anti-bloat, UI typography, and bilingual localization.
+- **Android Lint (`lintDebug`)**: `0` errors.
+- **Release Optimization**: R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), locale filtering (`en`, `in`, `id`), and META-INF trimming keep release APKs compact (~1.8 MB).

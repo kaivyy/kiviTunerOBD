@@ -7,7 +7,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-API%2024%2B%20(Target%2035)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin 2.2.21](https://img.shields.io/badge/Kotlin-2.2.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202026.06.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![Version 0.1.0](https://img.shields.io/badge/Release-v0.1.0-9560F5?style=flat-square)](CHANGELOG.md)
+[![Version 0.2.0](https://img.shields.io/badge/Release-v0.2.0-9560F5?style=flat-square)](CHANGELOG.md)
 [![Android CI](https://img.shields.io/badge/GitHub%20Actions-CI%20%26%20Release-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/android_release.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 
@@ -15,7 +15,7 @@
 
 ---
 
-**kiviTunerOBD** is an offline-first Android OBD-II diagnostic suite and live telemetry monitor built in Kotlin and Jetpack Compose for ELM327-compatible adapters. It combines clean-room SAE J1979 / ISO 15765-2 / SAE J2012 decoding, multi-transport hardware support, native SQLite WAL logging, and a bilingual (**English** / **Bahasa Indonesia**) interface with a built-in protocol simulator.
+**kiviTunerOBD** is an offline-first Android multi-vehicle diagnostic suite and live telemetry monitor built in Kotlin and Jetpack Compose for ELM327, USB OTG serial, Wi-Fi TCP, and Ethernet DoIP adapters. It combines clean-room SAE J1979 OBD-II, JOBD, UDS ISO 14229 & EV/BMS, GM ALDL 8192 (Opel Blazer) + TunerPro `.adx`, SAE J1939-73, Direct USB K-Line, and DoIP ISO 13400-2 decoding with native SQLite anti-bloat WAL logging, a bilingual (**English** / **Bahasa Indonesia**) interface, and a built-in 10-profile protocol simulator.
 
 ## Screenshots
 
@@ -47,16 +47,19 @@
 - **4 Hardware Transports + Built-in ECU Simulator**
   - **Bluetooth Classic (SPP / RFCOMM)**: 3-stage socket fallback and connection settling.
   - **BLE GATT**: Unfiltered OBD discovery supporting `FFF0`, `FFE0`, `FF00`, `18F0`, `ISSC`, and Nordic UART profiles with MTU 247 negotiation.
-  - **USB OTG Serial**: Native Android USB Host driver for FTDI, CP210x, CH340/CH341, PL2303, and CDC-ACM cables with `ATI` auto-baud probing.
-  - **Wi-Fi TCP**: Connects to `192.168.0.10:35000` (and custom endpoints) explicitly bound to `TRANSPORT_WIFI` so cellular data stays active without breaking OBD sockets.
-  - **Connection Diagnostics & Simulator**: Inspects adapter firmware, OBD Pin-16 voltage, responding ECUs, ATQQ clone behavior, AT command traces, plus 5 virtual profiles (`CAN 11-bit Live Drive`, `CAN 29-bit`, `Legacy ISO 9141-2`, `Low Pin-16 Voltage`, `Fake-OK Clone`).
+  - **USB OTG Serial**: Native Android USB Host driver for FTDI, CP210x, CH340/CH341, PL2303, and CDC-ACM cables with `ATI` auto-baud probing and persisted baud rate & wire mode (`ELM327`, `GM ALDL 8192`, `Direct K-Line`) across restarts.
+  - **Wi-Fi TCP & DoIP**: Connects to `192.168.0.10:35000` (and persisted custom `host:port` endpoints) explicitly bound to `TRANSPORT_WIFI` so cellular data stays active without breaking OBD sockets, plus DoIP (`ISO 13400-2`) UDP/TCP `13400` transport.
+  - **Connection Diagnostics & Simulator**: Inspects adapter firmware, OBD Pin-16 voltage, responding ECUs, ATQQ clone behavior, AT command traces, plus 10 virtual profiles (`CAN 11-bit Live Drive`, `CAN 29-bit`, `Legacy ISO 9141-2`, `Low Pin-16 Voltage`, `Fake-OK Clone`, `JOBD K-Line`, `UDS / EV BMS`, `Opel Blazer GM ALDL 8192`, `Heavy-Duty J1939 Diesel`, `Motorcycle Euro 5 / K-Line`).
 - **Complete Generic OBD-II Diagnostics (Modes 01 to 0A)**
   - Multi-ECU ISO-TP frame reassembly (`CAN 11-bit`, `CAN 29-bit`, `ISO 9141-2`, `KWP2000`, `J1850 PWM/VPW`).
   - Mode `03` / `07` / `0A` Trouble Code scanning & confirmed Mode `04` clearing.
   - Mode `02` Freeze Frame snapshot, Mode `01` (`0101` / `0141`) Spark & Compression Readiness, Mode `06` On-Board Monitors, Mode `05` Legacy O2 Tests, and Mode `09` VIN / Calibration ID / CVN / ECU Name / IPT counters.
+- **Multi-Vehicle Protocols & Custom Definitions**
+  - **JDM JOBD** (`Mode 21`/`13`/`18`), **UDS ISO 14229 & EV/BMS** (`0x10`/`0x22`/`0x19 02`/`0x14`/`0x3E`), **GM ALDL 8192** (Opel Blazer Mode `01` telemetry + fault masks), **SAE J1939-73** (`DM1`/`DM2` SPN/FMI heavy-duty diesel), **Direct USB K-Line** (`KWP2000`, `KW1281`, `DS2`, `Consult I`), and **DoIP ISO 13400-2**.
+  - Import custom TunerPro `.adx` XML files and `OBDb` JSON signalsets (bounded 512 KB input) into SQLite custom protocol profiles.
 - **High-Rate Live Telemetry & Offline Storage**
   - `List` (Min / Avg / Max + sparklines), `Graph` (multi-parameter live line charts), `Gauge` (arc/bar), and `Record` views with priority PID pinning and CAN batching.
-  - Native Android SQLite WAL database (`kivituner_obd.db`) storing vehicles, diagnostic reports, DTC history, batched telemetry recordings, timeline playback (`1x`/`2x`/`4x`), auto-retention rules, and aligned CSV exports via Android Storage Access Framework (SAF).
+  - Native Android SQLite WAL database (`kivituner_obd.db`, Schema v3 anti-bloat) with `auto_vacuum = INCREMENTAL`, 4 MB WAL checkpoint cap, 500 ms same-value telemetry dedup, auto-retention pruning, timeline playback (`1x`/`2x`/`4x`), and aligned CSV exports via Android Storage Access Framework (SAF).
 - **Bilingual UI & Illustrated In-App Guide**
   - Instant switching between **English** and **Bahasa Indonesia**, persisted durably in SQLite (`app_settings` table) across app restarts.
   - Lightweight illustrated **How to Use / Panduan Penggunaan** guide drawn via native Compose `Canvas` diagrams (zero extra raster image bloat).
@@ -75,7 +78,7 @@
 | Lifecycle | AndroidX Lifecycle Runtime & ViewModel Compose | `2.10.0` |
 | Core & Activity | AndroidX Core KTX / Activity Compose | `1.16.0` / `1.10.1` |
 | Concurrency | Kotlinx Coroutines Android | `1.11.0` |
-| Persistence | Native Android SQLite WAL + DataStore Preferences | SQLite v2 / `1.3.0` |
+| Persistence | Native Android SQLite WAL + DataStore Preferences | SQLite v3 / `1.3.0` |
 | Testing | JUnit 4 + Kotlinx Coroutines Test + Android Lint | `4.13.2` / `1.11.0` |
 
 ---
@@ -106,7 +109,7 @@ Or run Gradle targets directly:
 This repository includes preconfigured GitHub Actions workflows so compact R8-shrunk APKs are built automatically with no credentials stored in Git:
 
 - **CI Workflow** ([`.github/workflows/android_ci.yml`](.github/workflows/android_ci.yml)): Runs source hygiene, secret/path leak checks, JVM unit tests, Android Lint, and builds debug + release APKs on every push/PR to `main`.
-- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.1.0`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
+- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.2.0`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
 
 ### Setting Up Release Signing Safely (Optional but Recommended)
 
@@ -150,6 +153,7 @@ Never commit `.jks`, `.keystore`, `.p12`, `.pem`, `.env`, or `local.properties` 
 - [UI Design Reference (Mobile & Tablet)](docs/designjson.md)
 - [ADR 0001: Project Foundation](docs/architecture/adr_0001_project_foundation.md)
 - [Open-Source Reference Audit](docs/research/obdmobile_analysis.md)
+- [Multi-Vehicle Protocols & Architecture](docs/research/multi_vehicle_protocols.md)
 - [Adapter Connectivity & Compatibility Report](docs/hardware/adapter_connectivity_report.md)
 - [Signing & Distribution Guide](docs/release/signing_and_distribution.md)
 - [Privacy Policy & Play Data Safety](docs/release/privacy_and_data_safety.md)
