@@ -245,5 +245,66 @@ class IsoTpReassemblerTest {
         assertEquals(4, can29Alt[0].payload.size)
     }
 
+    @Test
+    fun parses_kwp2000_no_address_headers_alt_tester_and_clone_omitted_checksum() {
+        fun withChecksum(bytes: List<Int>): String =
+            (bytes + (bytes.sum() and 0xFF)).joinToString(" ") { it.hex2() }
+
+        // 1-byte no-address KWP2000 header: 06 | 41 00 BE 3E B8 11 | checksum
+        val kwp1Byte = IsoTpReassembler.parseAndReassemble(
+            listOf(withChecksum(listOf(0x06, 0x41, 0x00, 0xBE, 0x3E, 0xB8, 0x11))),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, kwp1Byte.size)
+        assertEquals(WireFraming.LEGACY_HEADER, kwp1Byte[0].framing)
+        assertEquals("KWP", kwp1Byte[0].ecuAddress)
+        assertEquals(6, kwp1Byte[0].payload.size)
+        assertEquals(0x41, kwp1Byte[0].payload[0].toInt() and 0xFF)
+        assertEquals(0x00, kwp1Byte[0].payload[1].toInt() and 0xFF)
+
+        // 2-byte no-address KWP2000 header: 00 06 | 41 00 BE 3E B8 11 | checksum
+        val kwp2Byte = IsoTpReassembler.parseAndReassemble(
+            listOf(withChecksum(listOf(0x00, 0x06, 0x41, 0x00, 0xBE, 0x3E, 0xB8, 0x11))),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, kwp2Byte.size)
+        assertEquals(WireFraming.LEGACY_HEADER, kwp2Byte[0].framing)
+        assertEquals("KWP", kwp2Byte[0].ecuAddress)
+        assertEquals(6, kwp2Byte[0].payload.size)
+        assertEquals(0x41, kwp2Byte[0].payload[0].toInt() and 0xFF)
+
+        // Clone-omitted checksum on 3-byte KWP2000 header: 86 F1 12 | 41 00 BE 3E B8 11
+        val clone3Byte = IsoTpReassembler.parseAndReassemble(
+            listOf("86 F1 12 41 00 BE 3E B8 11"),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, clone3Byte.size)
+        assertEquals(WireFraming.LEGACY_HEADER, clone3Byte[0].framing)
+        assertEquals("12", clone3Byte[0].ecuAddress)
+        assertEquals(6, clone3Byte[0].payload.size)
+        assertEquals(0x41, clone3Byte[0].payload[0].toInt() and 0xFF)
+
+        // Clone-omitted checksum on 4-byte KWP2000 header: 80 F1 11 06 | 41 00 BE 3E B8 11
+        val clone4Byte = IsoTpReassembler.parseAndReassemble(
+            listOf("80 F1 11 06 41 00 BE 3E B8 11"),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, clone4Byte.size)
+        assertEquals(WireFraming.LEGACY_HEADER, clone4Byte[0].framing)
+        assertEquals("11", clone4Byte[0].ecuAddress)
+        assertEquals(6, clone4Byte[0].payload.size)
+        assertEquals(0x41, clone4Byte[0].payload[0].toInt() and 0xFF)
+
+        // Alternate tester address F0 with checksum: 86 F0 12 | 41 00 BE 3E B8 11 | checksum
+        val altTester = IsoTpReassembler.parseAndReassemble(
+            listOf(withChecksum(listOf(0x86, 0xF0, 0x12, 0x41, 0x00, 0xBE, 0x3E, 0xB8, 0x11))),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, altTester.size)
+        assertEquals(WireFraming.LEGACY_HEADER, altTester[0].framing)
+        assertEquals("12", altTester[0].ecuAddress)
+        assertEquals(6, altTester[0].payload.size)
+    }
+
     private fun Int.hex2(): String = (this and 0xFF).toString(16).uppercase().padStart(2, '0')
 }

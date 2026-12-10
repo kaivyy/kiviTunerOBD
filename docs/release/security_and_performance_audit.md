@@ -31,11 +31,11 @@
   - `CsvSessionExporter` streams large sessions using keyset SQLite pagination (`id > ? LIMIT 500`) without holding full logs in RAM.
 - **SQLite Anti-Bloat (Schema v3)**: `KiviDatabaseHelper` configures `auto_vacuum = INCREMENTAL`, caps WAL growth (`journal_size_limit = 4 MB`, periodic checkpointing), applies 500 ms identical-value telemetry deduplication in `TelemetrySessionRecorder`, and runs `DataRetentionPolicy` pruning cleanly without blocking live polling.
 
-## 3. Verification Posture (`v0.2.1`)
+## 3. Verification Posture (`v0.2.2`)
 
 Verified via `./scripts/development/verify_local.sh`:
 
 - **Source Hygiene & Leak Checks**: `0` em dashes, `0` NUL bytes, `0` unresolved `TODO`/`FIXME` placeholders in `app/src`, and `0` local workstation paths, private keys, or secret tokens in tracked files.
-- **Unit Tests (`testDebugUnitTest`)**: `35` suites / `135` JVM unit tests covering J2012 DTC, Mode 01-0A, Read-Only CAN TCM scan, ISO-TP fuzzer, multi-vehicle protocols (JOBD, UDS/EV, GM ALDL, J1939, Direct K-Line, DoIP, OBDb/.adx), transports, persistent transport settings, SQLite anti-bloat, oscilloscope chart math, in-app GitHub updater, UI typography, and bilingual beginner guide/localization.
+- **Unit Tests (`testDebugUnitTest`)**: `36` suites / `145` JVM unit tests covering J2012 DTC, Mode 01-0A, Suzuki / legacy K-Line KWP2000 framing and header probing, Read-Only CAN TCM scan, ISO-TP fuzzer, multi-vehicle protocols (JOBD, UDS/EV, GM ALDL, J1939, Direct K-Line, DoIP, OBDb/.adx), transports, persistent transport settings, SQLite anti-bloat, oscilloscope chart math, in-app GitHub updater, UI typography, and bilingual beginner guide/localization.
 - **Android Lint (`lintDebug`)**: `0` errors.
 - **Release Optimization**: R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), locale filtering (`en`, `in`, `id`), and META-INF trimming keep release APKs compact (~1.8 MB).

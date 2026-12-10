@@ -57,7 +57,9 @@ class LivePollingEngine(
     private val customObdb: ObdbProfile? = null,
     private val customAdxProvider: () -> AdxProfile? = { customAdx },
     private val customObdbProvider: () -> ObdbProfile? = { customObdb },
-    private val customInitCommands: List<String> = emptyList()
+    private val customInitCommands: List<String> = emptyList(),
+    private val mode01AdvertisedPids: Set<Int>? = null,
+    private val negotiatedInitCommands: List<String> = emptyList()
 ) {
     private val _snapshot = MutableStateFlow(store.snapshot())
     val snapshot: StateFlow<LiveTelemetrySnapshot> = _snapshot.asStateFlow()
@@ -127,6 +129,8 @@ class LivePollingEngine(
             var lastAtrvMs = 0L
             var consecutiveTransportErrors = 0
             var extendedCursor = 0
+            var consecutiveJobdMode21Misses = 0
+            var jobdMode21Disabled = false
 
             while (isActive) {
                 if (currentScope == PollingScope.PAUSED || session.isPollingSuspended.value) {
@@ -179,6 +183,9 @@ class LivePollingEngine(
                 }
 
                 val candidates = resolveCandidates()
+                val mode01Candidates = candidates.filterTo(linkedSetOf()) { pid ->
+                    pid in 0x01..0xFF && (mode01AdvertisedPids == null || pid in mode01AdvertisedPids)
+                }
                 val activeCustomObdb = customObdbProvider()
                 val hasCustomCommands = activeCustomObdb?.commands?.isNotEmpty() == true
                 val usesExtendedCycle = vehicleProfile != VehicleProtocolProfile.OBD2_AUTO &&
@@ -189,21 +196,37 @@ class LivePollingEngine(
                 }
 
                 if (usesExtendedCycle) {
-                    when (pollExtendedProfileStep(extendedCursor++)) {
-                        PollStepStatus.FATAL -> break
-                        PollStepStatus.TIMEOUT -> {
-                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
-                                onLinkLost("Adapter timed out during extended protocol polling.")
-                                break
+                    val skipJobdMode21 = vehicleProfile.group == ProtocolGroup.JOBD_JAPAN && jobdMode21Disabled
+                    if (!skipJobdMode21) {
+                        when (val extStatus = pollExtendedProfileStep(extendedCursor++)) {
+                            PollStepStatus.FATAL -> break
+                            PollStepStatus.TIMEOUT -> {
+                                if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                    onLinkLost("Adapter timed out during extended protocol polling.")
+                                    break
+                                }
+                            }
+                            PollStepStatus.TRANSIENT -> {
+                                if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                    onLinkLost("Adapter bus errors persisted during extended protocol polling.")
+                                    break
+                                }
+                            }
+                            PollStepStatus.OK -> {
+                                consecutiveTransportErrors = 0
+                                if (vehicleProfile.group == ProtocolGroup.JOBD_JAPAN) {
+                                    consecutiveJobdMode21Misses = 0
+                                }
+                            }
+                            PollStepStatus.MISS -> {
+                                consecutiveTransportErrors = 0
+                                if (vehicleProfile.group == ProtocolGroup.JOBD_JAPAN && mode01Candidates.isNotEmpty()) {
+                                    if (++consecutiveJobdMode21Misses >= JobdMode21Engine.defaultLocalPids.size) {
+                                        jobdMode21Disabled = true
+                                    }
+                                }
                             }
                         }
-                        PollStepStatus.TRANSIENT -> {
-                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
-                                onLinkLost("Adapter bus errors persisted during extended protocol polling.")
-                                break
-                            }
-                        }
-                        PollStepStatus.OK, PollStepStatus.MISS -> consecutiveTransportErrors = 0
                     }
                     if (hasCustomCommands) {
                         when (pollCustomObdbStep(extendedCursor, activeCustomObdb)) {
@@ -224,8 +247,7 @@ class LivePollingEngine(
                         }
                     }
                     // Skip redundant Mode 01 cycles when no real Mode 01 sensor PIDs were advertised.
-                    val mode01Only = candidates.filter { it in 0x01..0xFF }.toSet()
-                    if (mode01Only.isEmpty() || !vehicleProfile.supportsMode01Fallback) {
+                    if (mode01Candidates.isEmpty() || !vehicleProfile.supportsMode01Fallback) {
                         delay(cycleDelayMs)
                         continue
                     }
@@ -233,7 +255,6 @@ class LivePollingEngine(
                     if (pollCustomObdbStep(extendedCursor, activeCustomObdb) == PollStepStatus.FATAL) break
                 }
 
-                val mode01Candidates = candidates.filterTo(linkedSetOf()) { it in 0x01..0xFF }
                 if (mode01Candidates.isEmpty()) {
                     delay(120L)
                     continue
@@ -442,7 +463,9 @@ class LivePollingEngine(
     }
 
     private suspend fun reapplyExtendedInitCommands(): String? {
-        val extras = (vehicleProfile.defaultElmInitCommands() + customInitCommands).distinct()
+        val extras = negotiatedInitCommands.ifEmpty {
+            (vehicleProfile.defaultElmInitCommands() + customInitCommands).distinct()
+        }
         for (cmd in extras) {
             val res = session.executeRaw(cmd, timeoutMs = pollTimeoutMs)
             if (res is ObdOutcome.TransportFailure) return res.reason
@@ -739,7 +762,8 @@ class LivePollingEngine(
                         protocolFamily = protocol.family,
                         vehicleProfile = vehicleProfile,
                         customInitCommands = customInitCommands,
-                        timeoutMs = pollTimeoutMs
+                        timeoutMs = pollTimeoutMs,
+                        negotiatedInitCommands = negotiatedInitCommands
                     )
                 }
             }

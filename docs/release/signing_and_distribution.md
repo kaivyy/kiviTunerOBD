@@ -4,7 +4,7 @@
 
 - Production `applicationId`: `com.kaivylabs.kivitunerobd`
 - Debug `applicationId`: `com.kaivylabs.kivitunerobd.debug`
-- `versionCode`: monotonically increasing integer (`1` in `v0.1.0`, `2` in `v0.2.0`, `3` in `v0.2.1`). Never reuse a published `versionCode`.
+- `versionCode`: monotonically increasing integer (`1` in `v0.1.0`, `2` in `v0.2.0`, `3` in `v0.2.1`, `4` in `v0.2.2`). Never reuse a published `versionCode`.
 
 ## Signing Configuration
 

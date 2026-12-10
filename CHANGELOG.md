@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.2] - 2026-12-10 (Legacy Suzuki K-Line Connectivity Fixes)
+
+Reported on a Suzuki APV / Mega Carry 1.5 (2018): the app showed "Connected" but only the battery voltage was readable and every other sensor stayed blank.
+
+### Fixed
+- `Elm327Initializer` no longer reports a successful session when `0100` returns a negative response (`7F 01 11` / `7F 01 12`), an empty PID bitmap, or `NO DATA`. It now probes core Mode `01` PIDs (`010C`, `010D`, `0105`, `010F`, `0111`, `010B`, `0104`, `0106`, `0107`, `0110`, `0142`) and otherwise returns the ECU negative response with a hint to pick the matching JOBD profile.
+- `ObdProtocol.fromAtdpn` parses `ATDPN` strictly (`^A?[0-9A-C]$`), so replies such as `AUTO` no longer map to SAE J1939 (29-bit CAN) by mistake.
+- `IsoTpReassembler` decodes more legacy KWP2000 framings: 1-byte and 2-byte no-address headers, tester addresses `F0..F9`, and clone adapters that omit the trailing checksum byte.
+- `initializeJobdOrStandard` no longer short-circuits before the Mode `21` fallback, and validates that a `2101` reply is a positive `61 01` response.
+
+### Added
+- Automatic protocol scan (`ATTP6/7/5/4/3/8/9`) for `Standard OBD-II` with `Automatic` protocol, bounded to 6 s per attempt.
+- `JOBD Suzuki K-Line` auto-probes, in order: `8112F1`, `8111F1`, `8110F1`, functional `C133F1` (KWP fast), `C133F1` (KWP 5-baud), KWP 5-baud `ATIIA13` + `8113F1`, and plain ISO 9141-2 with `686AF1` (the KWP 5-baud and ISO 9141-2 steps run only when the protocol is set to Automatic). The header that worked is stored in `AdapterInitReport.negotiatedInitCommands` and reused by live polling, diagnostics, adapter check, and bus-error recovery.
+- `LivePollingEngine` separates pure Mode `21` sessions from Mode `01` sessions on JOBD profiles (`mode01AdvertisedPids`), so Mode `21` sensors are not dropped by the 3-strike rule and Mode `21` polling stops after a full pass of misses when the ECU speaks Mode `01`.
+- 10 new regression tests (`SuzukiAndKlineCompatibilityTest`, plus additions to `IsoTpReassemblerTest` and `ElmResponseNormalizerTest`).
+
+### Verified
+- Local Gradle verification passed with `36` test suites (`145` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 4`, `versionName = "0.2.2"`).
+- No real Suzuki APV / Mega Carry unit was available; the fixes are covered by scripted K-Line transports only. Field confirmation from the reporter is still pending.
+
 ## [0.2.1] - 2026-12-07 (In-App GitHub Updater, Read-Only TCM Scan, Oscilloscope Charts & Beginner Guide)
 
 ### Added

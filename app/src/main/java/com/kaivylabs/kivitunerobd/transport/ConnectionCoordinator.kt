@@ -119,7 +119,8 @@ class ConnectionCoordinator(
         val session = _activeSession.value
             ?: return ObdOutcome.TransportFailure("No active adapter session.")
         val protoCode = _initReport.value?.protocol?.code ?: lastVehicleProfile.defaultAtProtocolCode
-        val extraRestores = (lastVehicleProfile.defaultElmInitCommands() + lastCustomInitCommands).distinct()
+        val extraRestores = _initReport.value?.negotiatedInitCommands?.takeIf { it.isNotEmpty() }
+            ?: (lastVehicleProfile.defaultElmInitCommands() + lastCustomInitCommands).distinct()
         val outcome = session.withPollingSuspended {
             AdapterCapabilityVerifier(
                 session = session,
@@ -181,6 +182,10 @@ class ConnectionCoordinator(
             config = ElmInitConfig(
                 preferredProtocol = preferredProtocol,
                 postResetDelayMs = postResetDelayMs,
+                enableProtocolScanFallback = (
+                    vehicleProfile == VehicleProtocolProfile.OBD2_AUTO &&
+                        preferredProtocol == ObdProtocol.AUTO
+                    ),
                 vehicleProfile = vehicleProfile,
                 customInitCommands = customInitCommands
             )
@@ -229,7 +234,11 @@ class ConnectionCoordinator(
         is ObdOutcome.NoData -> "Vehicle ECU did not respond (NO DATA)."
         is ObdOutcome.VehicleUnreachable -> "Unable to connect to vehicle bus."
         is ObdOutcome.AdapterError -> "Adapter error: ${outcome.token}"
-        is ObdOutcome.NegativeResponse -> "ECU rejected request: ${outcome.description}"
+        is ObdOutcome.NegativeResponse -> if (outcome.serviceId == 0x01 && (outcome.nrc == 0x11 || outcome.nrc == 0x12)) {
+            "ECU rejected Mode 01 (${outcome.description}). For Suzuki/Toyota/Daihatsu K-Line vehicles, select the matching JOBD profile in Settings."
+        } else {
+            "ECU rejected request: ${outcome.description}"
+        }
         is ObdOutcome.ParseFailure -> outcome.reason
         is ObdOutcome.TransportFailure -> outcome.reason
         is ObdOutcome.Timeout -> "Adapter timed out waiting for prompt (${outcome.command})."

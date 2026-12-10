@@ -113,7 +113,8 @@ class DiagnosticService(
     private val clearSettleDelayMs: Long = 250L,
     private val vehicleProfile: VehicleProtocolProfile = VehicleProtocolProfile.OBD2_AUTO,
     private val customAdx: AdxProfile? = null,
-    private val customInitCommands: List<String> = emptyList()
+    private val customInitCommands: List<String> = emptyList(),
+    private val negotiatedInitCommands: List<String> = emptyList()
 ) {
     suspend fun scanDtcs(): ObdOutcome<DtcScanResult> = session.withPollingSuspended {
         val now = clockMs()
@@ -864,7 +865,8 @@ class DiagnosticService(
                         protocolFamily = protocolFamily,
                         vehicleProfile = vehicleProfile,
                         customInitCommands = customInitCommands,
-                        timeoutMs = 3_000L
+                        timeoutMs = 3_000L,
+                        negotiatedInitCommands = negotiatedInitCommands
                     )
                 }
             }
@@ -1088,9 +1090,13 @@ internal suspend fun restoreDefaultElmHeader(
     protocolFamily: ProtocolFamily,
     vehicleProfile: VehicleProtocolProfile,
     customInitCommands: List<String>,
-    timeoutMs: Long
+    timeoutMs: Long,
+    negotiatedInitCommands: List<String> = emptyList()
 ) {
-    val combinedHeaderCommands = (vehicleProfile.defaultElmInitCommands() + customInitCommands)
+    val effectiveCommands = negotiatedInitCommands.ifEmpty {
+        (vehicleProfile.defaultElmInitCommands() + customInitCommands).distinct()
+    }
+    val combinedHeaderCommands = effectiveCommands
         .filter { it.startsWith("ATSH") || it.startsWith("ATCP") }
     if (combinedHeaderCommands.isNotEmpty()) {
         for (cmd in combinedHeaderCommands) {

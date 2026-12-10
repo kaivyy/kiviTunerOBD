@@ -175,8 +175,8 @@ enum class VehicleProtocolProfile(
         )
         JOBD_SUZUKI_KLINE -> localizedText(
             language,
-            "Fast-init KWP2000 (ATSP5) with Suzuki K-Line header 8112F1 and Mode 21 telemetry.",
-            "Fast-init KWP2000 (ATSP5) dengan header 8112F1 dan telemetri Mode 21 untuk Suzuki."
+            "Fast-init KWP2000 (ATSP5) auto-probing Suzuki K-Line headers (8112F1 / 8111F1 / 8110F1 / C133F1) and Mode 01/21 telemetry (APV, Mega Carry, Swift, Carry).",
+            "Fast-init KWP2000 (ATSP5) dengan auto-probe header Suzuki K-Line (8112F1 / 8111F1 / 8110F1 / C133F1) dan telemetri Mode 01/21 (APV, Mega Carry, Swift, Carry)."
         )
         JOBD_NISSAN_KLINE -> localizedText(
             language,

@@ -27,10 +27,13 @@ enum class ObdProtocol(
     USER2_CAN('C', "User2 CAN (11-bit ID, 50 kbaud)", ProtocolFamily.CAN_11BIT);
 
     companion object {
+        private val atdpnRegex = Regex("^A?\\s*([0-9A-C])$")
+
         fun fromAtdpn(raw: String): ObdProtocol {
-            // ATDPN prefixes 'A' when auto-search selected the protocol (e.g., "A6").
-            val token = raw.trim().uppercase().lastOrNull { it in '0'..'9' || it in 'A'..'C' }
-                ?: return AUTO
+            // ATDPN prefixes 'A' when auto-search selected the protocol (e.g., "A6", "A5", "AA", "5").
+            val cleaned = raw.trim().uppercase()
+            val match = atdpnRegex.matchEntire(cleaned) ?: return AUTO
+            val token = match.groupValues[1][0]
             return entries.firstOrNull { it.code == token } ?: AUTO
         }
     }

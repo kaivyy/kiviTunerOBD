@@ -734,7 +734,7 @@ class AppContainer(appContext: Context) {
                     addAll(listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11))
                 }
                 else -> {
-                    if (activeProf.group == ProtocolGroup.JOBD_JAPAN) {
+                    if (activeProf.group == ProtocolGroup.JOBD_JAPAN && discovered.pollableSensorPids.isEmpty()) {
                         addAll(listOf(0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x42))
                     }
                 }
@@ -789,7 +789,9 @@ class AppContainer(appContext: Context) {
             customObdb = activeCustomObdb,
             customAdxProvider = { activeCustomAdx },
             customObdbProvider = { activeCustomObdb },
-            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value)
+            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value),
+            mode01AdvertisedPids = if (activeProf.group == ProtocolGroup.JOBD_JAPAN) discovered.pollableSensorPids else null,
+            negotiatedInitCommands = initReport.negotiatedInitCommands
         ).apply {
             updatePollingConfig(currentPollingRate, currentMultiPidEnabled)
             setScope(currentPollingScope)
@@ -1092,7 +1094,8 @@ class AppContainer(appContext: Context) {
             protocolFamily = initReport.protocol.family,
             vehicleProfile = initReport.vehicleProfile,
             customAdx = activeCustomAdx,
-            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value)
+            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value),
+            negotiatedInitCommands = initReport.negotiatedInitCommands
         )
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]

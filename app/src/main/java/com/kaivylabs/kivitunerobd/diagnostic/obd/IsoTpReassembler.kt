@@ -159,27 +159,79 @@ object IsoTpReassembler {
 
             val bareBytes = parseFlexibleHexBytes(trimmed) ?: continue
 
-            // 3. Legacy J1850 / ISO 9141-2 / KWP2000 3- or 4-byte header + trailing checksum/CRC byte.
-            if ((protocolFamily == ProtocolFamily.LEGACY || protocolFamily == ProtocolFamily.UNKNOWN) &&
-                bareBytes.size >= 5 &&
-                isLegacyHeader(bareBytes) &&
-                isValidLegacyChecksum(bareBytes)
-            ) {
-                val ecu = bareBytes[2].toHex2()
+            // 3. Legacy J1850 / ISO 9141-2 / KWP2000 framing inside legacy or auto protocol family.
+            if (protocolFamily == ProtocolFamily.LEGACY || protocolFamily == ProtocolFamily.UNKNOWN) {
                 val b0 = bareBytes[0]
-                val b1 = bareBytes[1]
-                val hasKwpLenByte = b1 == 0xF1 &&
-                    (b0 == 0x80 || b0 == 0xC0) &&
-                    bareBytes.size >= 6 &&
-                    bareBytes[3] > 0 &&
-                    4 + bareBytes[3] <= bareBytes.size - 1
-                val payload = if (hasKwpLenByte) {
-                    bareBytes.subList(4, 4 + bareBytes[3]).toByteArrayFromInts()
-                } else {
-                    bareBytes.subList(3, bareBytes.size - 1).toByteArrayFromInts()
+                val b1 = if (bareBytes.size > 1) bareBytes[1] else -1
+
+                // 3a. Checksum-verified 3- or 4-byte legacy J1850 / ISO 9141-2 / KWP2000 header.
+                if (bareBytes.size >= 5 &&
+                    isLegacyHeader(bareBytes) &&
+                    isValidLegacyChecksum(bareBytes)
+                ) {
+                    val ecu = bareBytes[2].toHex2()
+                    val hasKwpLenByte = b1 in 0xF0..0xF9 &&
+                        (b0 == 0x80 || b0 == 0xC0) &&
+                        bareBytes.size >= 6 &&
+                        bareBytes[3] > 0 &&
+                        4 + bareBytes[3] <= bareBytes.size - 1
+                    val payload = if (hasKwpLenByte) {
+                        bareBytes.subList(4, 4 + bareBytes[3]).toByteArrayFromInts()
+                    } else {
+                        bareBytes.subList(3, bareBytes.size - 1).toByteArrayFromInts()
+                    }
+                    completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
+                    continue
                 }
-                completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
-                continue
+
+                // 3b. Checksum-verified KWP2000 1-byte and 2-byte no-address headers.
+                if (b0 in 0x02..0x3F &&
+                    bareBytes.size == b0 + 2 &&
+                    isValidLegacyChecksum(bareBytes) &&
+                    isObdOrKwpResponseSid(bareBytes[1])
+                ) {
+                    val payload = bareBytes.subList(1, 1 + b0).toByteArrayFromInts()
+                    completed += EcuMessage(ecuAddress = "KWP", payload = payload, framing = WireFraming.LEGACY_HEADER)
+                    continue
+                }
+                if (b0 == 0x00 &&
+                    bareBytes.size >= 5 &&
+                    bareBytes[1] in 0x02..0xFF &&
+                    bareBytes.size == bareBytes[1] + 3 &&
+                    isValidLegacyChecksum(bareBytes) &&
+                    isObdOrKwpResponseSid(bareBytes[2])
+                ) {
+                    val payload = bareBytes.subList(2, 2 + bareBytes[1]).toByteArrayFromInts()
+                    completed += EcuMessage(ecuAddress = "KWP", payload = payload, framing = WireFraming.LEGACY_HEADER)
+                    continue
+                }
+
+                // 3c. Clone ELM327 that omitted trailing checksum on KWP2000 3- or 4-byte headers.
+                val kwpLen = b0 and 0x3F
+                if (bareBytes.size >= 5 &&
+                    (b0 and 0x80) != 0 &&
+                    b1 in 0xF0..0xF9 &&
+                    kwpLen >= 2 &&
+                    bareBytes.size == 3 + kwpLen &&
+                    isObdOrKwpResponseSid(bareBytes[3])
+                ) {
+                    val ecu = bareBytes[2].toHex2()
+                    val payload = bareBytes.subList(3, 3 + kwpLen).toByteArrayFromInts()
+                    completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
+                    continue
+                }
+                if (bareBytes.size >= 6 &&
+                    (b0 == 0x80 || b0 == 0xC0) &&
+                    b1 in 0xF0..0xF9 &&
+                    bareBytes[3] >= 2 &&
+                    bareBytes.size == 4 + bareBytes[3] &&
+                    isObdOrKwpResponseSid(bareBytes[4])
+                ) {
+                    val ecu = bareBytes[2].toHex2()
+                    val payload = bareBytes.subList(4, 4 + bareBytes[3]).toByteArrayFromInts()
+                    completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
+                    continue
+                }
             }
 
             // 4. Bare single-line response (when ATH0 or legacy headerless).
@@ -311,16 +363,34 @@ object IsoTpReassembler {
         }
     }
 
+    private fun isObdOrKwpResponseSid(byte: Int): Boolean =
+        byte in 0x41..0x4A ||
+            byte == 0x53 ||
+            byte == 0x54 ||
+            byte == 0x58 ||
+            byte == 0x61 ||
+            byte == 0x62 ||
+            byte == 0x7E ||
+            byte == 0x7F
+
     private fun isLegacyHeader(bytes: List<Int>): Boolean {
         val b0 = bytes[0]
         val b1 = bytes[1]
         // J1850 PWM (41 6B), J1850 VPW / ISO 9141-2 (48 6B),
         // ISO 14230-2 KWP2000 physical (80..BF F1) & functional (C0..FF F1) frames supporting 0..63 byte lengths,
+        // alternate KWP2000 tester addresses (F0..F9) carrying a valid OBD/KWP response SID,
         // or ISO frames addressed to tester 0xF1 carrying an OBD response SID.
         val isObdResponsePayload = bytes[3] in 0x41..0x4A || bytes[3] == 0x7F
+        val isAltKwpTester = b1 in 0xF0..0xF9 &&
+            (b0 and 0x80) != 0 &&
+            (
+                isObdOrKwpResponseSid(bytes[3]) ||
+                    ((b0 == 0x80 || b0 == 0xC0) && bytes.size >= 6 && bytes[3] > 0 && isObdOrKwpResponseSid(bytes[4]))
+                )
         return (b0 == 0x41 && b1 == 0x6B) ||
             (b0 == 0x48 && b1 == 0x6B) ||
             ((b0 and 0x80) != 0 && b1 == 0xF1) ||
+            isAltKwpTester ||
             (b1 == 0xF1 && b0 !in 0x41..0x4A && isObdResponsePayload)
     }
 

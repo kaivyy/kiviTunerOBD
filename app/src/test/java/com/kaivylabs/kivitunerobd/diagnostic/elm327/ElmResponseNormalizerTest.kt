@@ -41,7 +41,11 @@ class ElmResponseNormalizerTest {
         assertEquals(ObdProtocol.ISO_15765_4_CAN_11BIT_500K, ObdProtocol.fromAtdpn("A6"))
         assertEquals(ObdProtocol.ISO_15765_4_CAN_29BIT_500K, ObdProtocol.fromAtdpn("7"))
         assertEquals(ObdProtocol.SAE_J1939_CAN, ObdProtocol.fromAtdpn("AA"))
+        assertEquals(ObdProtocol.SAE_J1939_CAN, ObdProtocol.fromAtdpn("A"))
+        assertEquals(ObdProtocol.ISO_14230_4_KWP_FAST, ObdProtocol.fromAtdpn("A5"))
         assertEquals(ObdProtocol.AUTO, ObdProtocol.fromAtdpn("?"))
+        assertEquals(ObdProtocol.AUTO, ObdProtocol.fromAtdpn("AUTO"))
+        assertEquals(ObdProtocol.AUTO, ObdProtocol.fromAtdpn("AUTO, ISO 14230-4 (KWP FAST)"))
     }
 
     @Test
