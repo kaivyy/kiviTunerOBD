@@ -1,6 +1,7 @@
 package com.kaivylabs.kivitunerobd.transport.bluetooth
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
@@ -10,6 +11,7 @@ import com.kaivylabs.kivitunerobd.transport.TransportClosedException
 import com.kaivylabs.kivitunerobd.transport.TransportType
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,7 +21,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -35,7 +39,7 @@ class BluetoothClassicTransport(
     private val connectTimeoutMs: Long = 8_000L
 ) : ObdTransport {
 
-    private val _incomingBytes = Channel<ByteArray>(Channel.UNLIMITED)
+    private val _incomingBytes = Channel<ByteArray>(capacity = 32)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
     override val transportType: TransportType = TransportType.BLUETOOTH_CLASSIC
     override val capabilities: TransportCapabilities = TransportCapabilities(
@@ -51,8 +55,11 @@ class BluetoothClassicTransport(
     override val generationId: Long = nextGeneration.incrementAndGet()
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleLock = Any()
+    private var started = false
+    private var closed = false
+    @Volatile
     private var socket: BluetoothSocket? = null
-    private var readerJob: Job? = null
 
     @SuppressLint("MissingPermission")
     override suspend fun open() {
@@ -70,7 +77,30 @@ class BluetoothClassicTransport(
             runCatching { adapter.cancelDiscovery() }
         }
 
-        val connectedSocket = withContext(Dispatchers.IO) {
+        synchronized(lifecycleLock) {
+            if (started || closed) throw TransportClosedException("Bluetooth Classic transport cannot be reopened.")
+            started = true
+        }
+        try {
+            val connectedSocket = connectSocket(device)
+            // Give clone ELM327 UART buffers time to settle before sending ATZ.
+            delay(450L)
+            synchronized(lifecycleLock) {
+                if (closed || socket !== connectedSocket || !connectedSocket.isConnected) {
+                    throw TransportClosedException("Bluetooth Classic disconnected before initialization.")
+                }
+                isOpen = true
+                startReader(connectedSocket)
+            }
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun connectSocket(device: BluetoothDevice): BluetoothSocket =
+        withContext(Dispatchers.IO) {
             val factories = mutableListOf<() -> BluetoothSocket>(
                 { device.createRfcommSocketToServiceRecord(SPP_UUID) },
                 { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) }
@@ -87,17 +117,26 @@ class BluetoothClassicTransport(
             var established: BluetoothSocket? = null
             for (factory in factories) {
                 var candidate: BluetoothSocket? = null
-                var timedOut = false
+                currentCoroutineContext().ensureActive()
+                synchronized(lifecycleLock) {
+                    if (closed) throw TransportClosedException("Bluetooth Classic transport is closed.")
+                }
+                val timedOut = AtomicBoolean(false)
                 var watchdog: Job? = null
                 try {
                     candidate = factory()
+                    synchronized(lifecycleLock) {
+                        if (closed) throw TransportClosedException("Bluetooth Classic transport is closed.")
+                        socket = candidate
+                    }
                     val socketToWatch = candidate
                     watchdog = ioScope.launch {
                         delay(connectTimeoutMs)
-                        timedOut = true
+                        timedOut.set(true)
                         runCatching { socketToWatch.close() }
                     }
                     candidate.connect()
+                    if (timedOut.get()) throw IOException("RFCOMM connect timed out after ${connectTimeoutMs}ms")
                     watchdog.cancel()
                     established = candidate
                     break
@@ -108,7 +147,10 @@ class BluetoothClassicTransport(
                 } catch (t: Throwable) {
                     watchdog?.cancel()
                     runCatching { candidate?.close() }
-                    lastError = if (timedOut) {
+                    synchronized(lifecycleLock) {
+                        if (socket === candidate) socket = null
+                    }
+                    lastError = if (timedOut.get()) {
                         IOException("RFCOMM connect timed out after ${connectTimeoutMs}ms", t)
                     } else {
                         t
@@ -121,14 +163,8 @@ class BluetoothClassicTransport(
             )
         }
 
-        delay(200L)
-        socket = connectedSocket
-        isOpen = true
-        startReader(connectedSocket)
-    }
-
     private fun startReader(activeSocket: BluetoothSocket) {
-        readerJob = ioScope.launch {
+        ioScope.launch {
             val buffer = ByteArray(1024)
             try {
                 val input = activeSocket.inputStream
@@ -138,7 +174,7 @@ class BluetoothClassicTransport(
                         break
                     }
                     if (bytesRead > 0) {
-                        _incomingBytes.trySend(buffer.copyOf(bytesRead))
+                        _incomingBytes.send(buffer.copyOf(bytesRead))
                     }
                 }
             } catch (e: IOException) {
@@ -168,18 +204,14 @@ class BluetoothClassicTransport(
     }
 
     override suspend fun close() {
-        val wasOpen = isOpen
-        isOpen = false
-        val active = socket
-        socket = null
-        runCatching { active?.close() }
-        readerJob?.cancel()
-        readerJob = null
-        if (wasOpen) {
-            _incomingBytes.close()
-        } else {
-            _incomingBytes.close()
+        val active = synchronized(lifecycleLock) {
+            if (closed) return
+            closed = true
+            isOpen = false
+            socket.also { socket = null }
         }
+        runCatching { active?.close() }
+        _incomingBytes.close()
         ioScope.cancel()
     }
 

@@ -45,7 +45,7 @@ class UsbSerialTransport(
     private val skipAtiAutoBaud: Boolean = false
 ) : ObdTransport {
 
-    private val _incomingBytes = Channel<ByteArray>(Channel.UNLIMITED)
+    private val _incomingBytes = Channel<ByteArray>(capacity = 32)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
     override val transportType: TransportType = TransportType.USB_OTG
     override val capabilities: TransportCapabilities = TransportCapabilities(
@@ -150,16 +150,18 @@ class UsbSerialTransport(
     }
 
     suspend fun configureBaud(baudRate: Int) {
-        val conn = connection ?: return
+        val conn = connection ?: throw TransportClosedException("USB connection unavailable.")
         withContext(Dispatchers.IO) {
-            configureBaudRate(conn, chipFamily, baudRate)
+            if (!configureBaudRate(conn, chipFamily, baudRate)) {
+                throw IOException("USB adapter rejected the requested baud rate.")
+            }
         }
     }
 
     /** Controls UART TX break line for 25ms KWP2000 Fast-Init or 5-baud K-Line wakeups. */
-    suspend fun setBreak(enabled: Boolean) {
-        val conn = connection ?: return
-        withContext(Dispatchers.IO) {
+    suspend fun setBreak(enabled: Boolean): Boolean {
+        val conn = connection ?: return false
+        return withContext(Dispatchers.IO) {
             when (chipFamily) {
                 UsbChipFamily.FTDI -> {
                     val value = if (enabled) 0x4008 else 0x0008
@@ -171,7 +173,39 @@ class UsbSerialTransport(
                 UsbChipFamily.CDC_ACM, UsbChipFamily.PL2303 -> {
                     conn.controlTransfer(REQ_OUT_CLASS_IFC, 0x23, if (enabled) 0xFFFF else 0x0000, 0, null, 0, CTRL_TIMEOUT_MS)
                 }
-                UsbChipFamily.CH34X -> Unit
+                UsbChipFamily.CH34X -> setNativeCh34xBreak(conn, enabled)
+            } >= 0
+        }
+    }
+
+    private var ch34xBreakRegisters: Int? = null
+
+    private fun setNativeCh34xBreak(conn: UsbDeviceConnection, enabled: Boolean): Int {
+        val device = activeDevice ?: return -1
+        if (device.vendorId != 0x1A86 || device.productId !in setOf(0x5523, 0x7522, 0x7523)) return -1
+
+        // Probe for hardware break support as in the Linux ch341 driver. Some variants stall this request.
+        val registers = if (enabled) {
+            val bytes = ByteArray(2)
+            val length = conn.controlTransfer(0xC0, 0x95, CH34X_BREAK_REGISTERS, 0, bytes, bytes.size, CTRL_TIMEOUT_MS)
+            if (length != bytes.size) return -1
+            (bytes[0].toInt() and 0xFF) or ((bytes[1].toInt() and 0xFF) shl 8)
+        } else {
+            ch34xBreakRegisters ?: return -1
+        }
+        val value = UsbSerialChip.ch34xBreakRegisterValue(registers, enabled)
+        var result = -1
+        try {
+            result = conn.controlTransfer(REQ_OUT_VENDOR, 0x9A, CH34X_BREAK_REGISTERS, value, null, 0, CTRL_TIMEOUT_MS)
+            if (result >= 0) ch34xBreakRegisters = registers.takeIf { enabled }
+            return result
+        } finally {
+            if (enabled && result < 0) {
+                // The adapter may have applied the write before the transfer failed.
+                val restore = UsbSerialChip.ch34xBreakRegisterValue(registers, enabled = false)
+                runCatching {
+                    conn.controlTransfer(REQ_OUT_VENDOR, 0x9A, CH34X_BREAK_REGISTERS, restore, null, 0, CTRL_TIMEOUT_MS)
+                }
             }
         }
     }
@@ -190,6 +224,7 @@ class UsbSerialTransport(
         readEndpoint = null
         writeEndpoint = null
         activeDevice = null
+        ch34xBreakRegisters = null
 
         if (conn != null) {
             for (intf in claimed) {
@@ -214,7 +249,7 @@ class UsbSerialTransport(
                             buffer.copyOf(read)
                         }
                         if (payload.isNotEmpty()) {
-                            _incomingBytes.trySend(payload)
+                            _incomingBytes.send(payload)
                         }
                     } else if (read < 0) {
                         // Timed out waiting for incoming bulk packet; loop unless disconnected.
@@ -385,11 +420,11 @@ class UsbSerialTransport(
         }
     }
 
-    private fun configureBaudRate(conn: UsbDeviceConnection, family: UsbChipFamily, baudRate: Int) {
+    private fun configureBaudRate(conn: UsbDeviceConnection, family: UsbChipFamily, baudRate: Int): Boolean =
         when (family) {
             UsbChipFamily.FTDI -> {
                 val (valReg, idxReg) = UsbSerialChip.ftdiBaudDivisor(baudRate)
-                conn.controlTransfer(REQ_OUT_VENDOR, 0x03, valReg, idxReg, null, 0, CTRL_TIMEOUT_MS)
+                conn.controlTransfer(REQ_OUT_VENDOR, 0x03, valReg, idxReg, null, 0, CTRL_TIMEOUT_MS) >= 0
             }
             UsbChipFamily.CP210X -> {
                 val baudBytes = byteArrayOf(
@@ -398,24 +433,24 @@ class UsbSerialTransport(
                     ((baudRate ushr 16) and 0xFF).toByte(),
                     ((baudRate ushr 24) and 0xFF).toByte()
                 )
-                conn.controlTransfer(REQ_OUT_VENDOR_IFC, 0x1E, 0, 0, baudBytes, baudBytes.size, CTRL_TIMEOUT_MS)
+                conn.controlTransfer(REQ_OUT_VENDOR_IFC, 0x1E, 0, 0, baudBytes, baudBytes.size, CTRL_TIMEOUT_MS) == baudBytes.size
             }
             UsbChipFamily.CH34X -> {
                 val (reg1312, reg0f2c) = UsbSerialChip.ch34xBaudDivisor(baudRate)
-                conn.controlTransfer(REQ_OUT_VENDOR, 0x9A, 0x1312, reg1312, null, 0, CTRL_TIMEOUT_MS)
-                conn.controlTransfer(REQ_OUT_VENDOR, 0x9A, 0x0F2C, reg0f2c, null, 0, CTRL_TIMEOUT_MS)
+                conn.controlTransfer(REQ_OUT_VENDOR, 0x9A, 0x1312, reg1312, null, 0, CTRL_TIMEOUT_MS) >= 0 &&
+                    conn.controlTransfer(REQ_OUT_VENDOR, 0x9A, 0x0F2C, reg0f2c, null, 0, CTRL_TIMEOUT_MS) >= 0
             }
             UsbChipFamily.PL2303, UsbChipFamily.CDC_ACM -> {
                 val lineCoding = UsbSerialChip.cdcLineCodingBytes(baudRate)
-                conn.controlTransfer(REQ_OUT_CLASS_IFC, 0x20, 0, 0, lineCoding, lineCoding.size, CTRL_TIMEOUT_MS)
+                conn.controlTransfer(REQ_OUT_CLASS_IFC, 0x20, 0, 0, lineCoding, lineCoding.size, CTRL_TIMEOUT_MS) == lineCoding.size
             }
         }
-    }
 
     private companion object {
         val nextGeneration = AtomicLong(0L)
         const val REQ_OUT_CLASS_IFC = 0x21
         const val REQ_OUT_VENDOR = 0x40
+        const val CH34X_BREAK_REGISTERS = 0x1805
         const val REQ_OUT_VENDOR_IFC = 0x41
         const val CTRL_TIMEOUT_MS = 1_000
         const val READ_TIMEOUT_MS = 100

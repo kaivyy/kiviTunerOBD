@@ -55,7 +55,11 @@ object GmAldlProtocol {
     /**
      * Strips half-duplex TX echo from single-wire ALDL RX stream and extracts the valid ECM reply frame.
      */
-    fun stripEchoAndExtractFrame(rawBytes: ByteArray, sentRequest: ByteArray?): ByteArray? {
+    fun stripEchoAndExtractFrame(
+        rawBytes: ByteArray,
+        sentRequest: ByteArray?,
+        acceptFrame: (ByteArray) -> Boolean = { true }
+    ): ByteArray? {
         if (rawBytes.isEmpty()) return null
         val start = if (sentRequest != null &&
             rawBytes.size >= sentRequest.size &&
@@ -73,7 +77,7 @@ object GmAldlProtocol {
             val totalLen = payloadLen + 3 // ecmId + lenByte + (mode + data = payloadLen) + checksum
             if (totalLen in 4..remaining.size - i) {
                 val candidate = remaining.copyOfRange(i, i + totalLen)
-                if (verifyChecksum(candidate)) {
+                if (verifyChecksum(candidate) && acceptFrame(candidate)) {
                     return candidate
                 }
             }
@@ -97,7 +101,7 @@ object GmAldlProtocol {
         if (customAdx != null && customAdx.signals.isNotEmpty()) {
             for (sig in customAdx.signals) {
                 val idx = customAdx.payloadOffset + sig.byteOffset
-                if (idx < 0 || idx + sig.byteSize > frame.size) continue
+                if (idx < 0 || idx > frame.size - sig.byteSize - 1) continue
                 val raw = if (sig.byteSize == 2) {
                     val v = (u8(frame, idx) shl 8) or u8(frame, idx + 1)
                     if (sig.signed && (v and 0x8000) != 0) (v - 0x10000).toDouble() else v.toDouble()

@@ -73,6 +73,7 @@ import com.kaivylabs.kivitunerobd.data.storage.RecordingState
 import com.kaivylabs.kivitunerobd.design.components.ChartSeries
 import com.kaivylabs.kivitunerobd.design.components.CompactArcGauge
 import com.kaivylabs.kivitunerobd.design.components.CompactBarGauge
+import com.kaivylabs.kivitunerobd.design.components.ConnectionStatusBanner
 import com.kaivylabs.kivitunerobd.design.components.HonestStatusBanner
 import com.kaivylabs.kivitunerobd.design.components.InlineSparkline
 import com.kaivylabs.kivitunerobd.design.components.KiviDangerButton
@@ -505,14 +506,17 @@ fun LiveDataScreen(
         }
 
         if (!connectionState.isSessionActive && selectedView != LiveDataViewMode.RECORD) {
-            HonestStatusBanner(
-                title = kiviText("No live ECU stream", "Belum ada aliran data ECU"),
-                message = kiviText(
+            val profileTitle = activeProfile.localizedTitle(language)
+            ConnectionStatusBanner(
+                connectionState = connectionState,
+                disconnectedTitle = kiviText("No live ECU stream", "Belum ada aliran data ECU"),
+                disconnectedMessage = kiviText(
                     "No sensor values are shown while disconnected because kiviTunerOBD never fabricates telemetry and displays only PIDs supported by your ECU.",
                     "Nilai sensor tidak ditampilkan saat terputus karena kiviTunerOBD hanya membaca data asli dari PID yang didukung ECU Anda."
                 ),
                 actionLabel = kiviText("Open Adapter Settings", "Buka Pengaturan Adaptor"),
-                onAction = onOpenAdapterSettings
+                onAction = onOpenAdapterSettings,
+                activeProfileLabel = profileTitle
             )
         } else if (connectionState.isSessionActive && supportedDefs.isEmpty() && selectedView != LiveDataViewMode.RECORD) {
             val profileTitle = activeProfile.localizedTitle(language)

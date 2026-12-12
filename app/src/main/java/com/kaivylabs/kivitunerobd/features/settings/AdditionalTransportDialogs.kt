@@ -189,6 +189,8 @@ fun UsbOtgScreen(
             color = colors.textSecondary
         )
 
+        TransportErrorNotice(connectionState)
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -202,7 +204,11 @@ fun UsbOtgScreen(
             )
             if (connectionState != ConnectionState.Disconnected) {
                 KiviDangerOutlineButton(
-                    text = kiviText("Disconnect", "Putuskan"),
+                    text = if (connectionState is ConnectionState.Error) {
+                        kiviText("Clear Error Status", "Reset Status Gagal")
+                    } else {
+                        kiviText("Disconnect", "Putuskan")
+                    },
                     onClick = onDisconnect,
                     modifier = Modifier.weight(1f)
                 )
@@ -503,7 +509,7 @@ fun WifiTcpScreen(
             return
         }
         val (host, port) = validated.getOrThrow()
-        val parsedEcuAddr = ecuLogicalHex.trim().toIntOrNull(16) ?: 0x1000
+        val parsedEcuAddr = ecuLogicalHex.trim().toIntOrNull(16) ?: 0
         scope.launch {
             isBusy = true
             try {
@@ -672,8 +678,8 @@ fun WifiTcpScreen(
                         wifiSettings.copy(ecuLogicalHex = WifiEndpointSettings.sanitizeEcuHex(it))
                     )
                 },
-                label = kiviText("ECU Logical Address (Hex)", "Alamat Logis ECU (Hex)"),
-                placeholder = "1000",
+                label = kiviText("ECU Address (Hex, 0000 = Auto)", "Alamat ECU (Hex, 0000 = Otomatis)"),
+                placeholder = "0000",
                 singleLine = true
             )
         } else {
@@ -720,13 +726,19 @@ fun WifiTcpScreen(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
         )
 
+        TransportErrorNotice(connectionState)
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (connectionState != ConnectionState.Disconnected) {
                 KiviDangerButton(
-                    text = kiviText("Disconnect", "Putuskan"),
+                    text = if (connectionState is ConnectionState.Error) {
+                        kiviText("Clear Error", "Reset Gagal")
+                    } else {
+                        kiviText("Disconnect", "Putuskan")
+                    },
                     onClick = onDisconnect,
                     modifier = Modifier.weight(1f)
                 )

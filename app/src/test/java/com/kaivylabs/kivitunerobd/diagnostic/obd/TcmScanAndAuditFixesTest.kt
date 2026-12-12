@@ -229,6 +229,64 @@ class TcmScanAndAuditFixesTest {
     }
 
     @Test
+    fun `clear requires the requested service positive reply and ignores adapter-only OK`() = runBlocking {
+        val transport = ScriptedElmTransport(mutableListOf()) { "OK" }
+        transport.open()
+        val service = DiagnosticService(Elm327Session(transport), ProtocolFamily.CAN_11BIT, clearSettleDelayMs = 0L)
+
+        assertTrue(service.clearDtcs() is ObdOutcome.ParseFailure)
+    }
+
+    @Test
+    fun `jobd clear does not retry when the outcome is unconfirmed`() = runBlocking {
+        val commands = mutableListOf<String>()
+        val transport = ScriptedElmTransport(commands) { "NO DATA" }
+        transport.open()
+        val service = DiagnosticService(
+            Elm327Session(transport), ProtocolFamily.LEGACY,
+            clearSettleDelayMs = 0L, vehicleProfile = VehicleProtocolProfile.JOBD_SUZUKI_KLINE
+        )
+
+        assertTrue(service.clearDtcs() is ObdOutcome.NoData)
+        assertEquals(1, commands.size)
+    }
+
+    @Test
+    fun `J1939 clear reports the ECU that acknowledges the requested operation`() = runBlocking {
+        val transport = ScriptedElmTransport(mutableListOf()) { "18E8F900 00 FF FF FF F9 D3 FE 00" }
+        transport.open()
+        val service = DiagnosticService(
+            Elm327Session(transport), ProtocolFamily.CAN_29BIT,
+            clearSettleDelayMs = 0L, vehicleProfile = VehicleProtocolProfile.SAE_J1939_HEAVY_DUTY
+        )
+
+        val result = service.clearDtcs() as ObdOutcome.Success
+        assertEquals(listOf("J1939-00"), result.value.respondingEcus)
+    }
+
+    @Test
+    fun `stored fault scan reports absent ECU response even if optional modes return data`() = runBlocking {
+        val transport = ScriptedElmTransport(mutableListOf()) { cmd ->
+            if (cmd == "07") "7E8 02 47 00" else "NO DATA"
+        }
+        transport.open()
+        val service = DiagnosticService(Elm327Session(transport), ProtocolFamily.CAN_11BIT)
+
+        assertTrue(service.scanDtcs() is ObdOutcome.NoData)
+    }
+
+    @Test
+    fun `stored fault scan rejects incomplete ISO-TP frames`() = runBlocking {
+        val transport = ScriptedElmTransport(mutableListOf()) { cmd ->
+            if (cmd == "03") "7E8 10 08 43 03 02 01 02 02" else "NO DATA"
+        }
+        transport.open()
+        val service = DiagnosticService(Elm327Session(transport), ProtocolFamily.CAN_11BIT)
+
+        assertTrue(service.scanDtcs() is ObdOutcome.ParseFailure)
+    }
+
+    @Test
     fun `expanded transmission and TCM fault catalog codes resolve cleanly`() {
         assertNotNull(DtcCatalog.describe("P0746"))
         assertNotNull(DtcCatalog.describe("P0841"))

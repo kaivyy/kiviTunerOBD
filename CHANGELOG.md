@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.3] - 2026-12-12 (K-Line Live Polling Resilience, Fast Single-ECU ATST, Error Visibility & Suzuki KWP2000 Hardening)
+
+### Fixed
+- **K-Line / JOBD Live Data disconnect protection (`AppContainer`, `Elm327Session`, `ConnectionCoordinator`, `Elm327Initializer`)**: Prevents slow K-Line / KWP2000 ECU replies from dropping Bluetooth on Live Data transition by raising `pollTimeoutMs` to `3,500 ms` on legacy/unknown protocols (`GM ALDL` and `Direct USB K-Line` included, while CAN remains `1,500 ms`), setting `Elm327Session` `resyncTimeoutMs = 3,500 ms`, and extending `ATFI` fast-init command timeouts to at least `5,000 ms`.
+- **Visible disconnect / initialization error banners (`MetricCards`, `DashboardScreen`, `LiveDataScreen`, `DiagnosticsScreen`, `AdditionalTransportDialogs`)**: Added shared `ConnectionStatusBanner` and `TransportErrorNotice` components so `(connectionState as? ConnectionState.Error)?.message` and active protocol profile are clearly shown across Dashboard, Live Data, Diagnostics, and all four Settings transport screens instead of static offline placeholders.
+- **Suzuki KWP2000 `21 00` block decoding & protocol hardening (`JobdMode21Engine`, `Elm327Initializer`, `IsoTpReassembler`, `UsbSerialTransport`)**: Added `21 00` Mode 21 block layout decoding, strict positive-reply header validation across Suzuki KWP/ISO-9141 headers (`8111F1`, `8112F1`, `8110F1`, `C133F1`, `8113F1`, `686AF1`), and native CH34x break register support for direct K-Line initialization.
+
+### Improved
+- **Faster live sensor refresh & anti-bloat efficiency (`LivePollingEngine`, `LiveTelemetryStore`, `ConnectionState`)**:
+  - Reduced `PollingRatePreset` inter-cycle waits to `160 ms` (`ECONOMY`), `20 ms` (`BALANCED`), and `5 ms` (`PERFORMANCE`).
+  - Added adaptive single-ECU `ATST` timer tuning (`ATST28` on legacy/K-Line, `ATST18` on CAN) after the first valid ECU response with automatic restoration to baseline `ATST62` / `ATST32` on timeout or repeated misses on previously active PIDs.
+  - Extended active `JOBD` Mode `21xx` tester-present intervals (`2,800 ms`) while live reads succeed so redundant `3E` frames do not stall polling cadence, and replaced snapshot allocation checks in the single-PID loop with zero-allocation `LiveTelemetryStore.hasReading(pid)`.
+- **Settings & Bilingual Guide updates (`SettingsScreen`, `HowToUseScreen`)**: Updated `Live Polling Settings` with adaptive timing & K-Line stability notes and clarified Pin 7 K-Line vs legacy Pin 9 SDL (`5V` Suzuki Data Link) hardware requirements across vehicle and troubleshooting tabs.
+
+### Verified
+- Local Gradle verification passed with `37` test suites (`173` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 5`, `versionName = "0.2.3"`).
+
 ## [0.2.2] - 2026-12-10 (Legacy Suzuki K-Line Connectivity Fixes)
 
 Reported on a Suzuki APV / Mega Carry 1.5 (2018): the app showed "Connected" but only the battery voltage was readable and every other sensor stayed blank.

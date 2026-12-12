@@ -84,6 +84,11 @@ object UsbSerialChip {
         return value to index
     }
 
+    internal fun ch34xBreakRegisterValue(registers: Int, enabled: Boolean): Int {
+        val breakAndTxBits = 0x4001
+        return if (enabled) registers and breakAndTxBits.inv() else registers or breakAndTxBits
+    }
+
     /** Computes CH340/CH341 divisor `(reg1312Value, reg0f2cValue)` for vendor baud setup. */
     fun ch34xBaudDivisor(baudRate: Int): Pair<Int, Int> {
         val factorAndDiv = when (baudRate) {

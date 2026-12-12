@@ -21,7 +21,10 @@ object CsvSessionExporter {
         out: Appendable,
         bucketWindowMs: Long = 250L
     ): Int {
-        val pids = repository.listSessionPids(session.id).sorted()
+        val signals = repository.listSessionSignals(session.id)
+            .sortedWith(compareBy(LiveDataSignal::pid, LiveDataSignal::ecuAddress))
+        val signalCounts = signals.groupingBy(LiveDataSignal::pid).eachCount()
+        val definitions = signals.associate { it.pid to PidCatalog.find(it.pid) }
         val isoFormatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
@@ -30,24 +33,25 @@ object CsvSessionExporter {
             add("timestamp_iso")
             add("elapsed_s")
             add("simulated")
-            for (pid in pids) {
-                val def = PidCatalog.find(pid)
+            for ((pid, ecuAddress) in signals) {
+                val def = definitions[pid]
                 val unit = def?.let {
                     it.customUnitLabel ?: UnitConverter.convert(0.0, it.unitKind, unitPreferences).second
                 } ?: ""
                 val hex = pid.toString(16).uppercase().padStart(2, '0')
                 val label = def?.let { "${it.hexCode}_${it.shortName}" } ?: "PID_0x$hex"
-                add(if (unit.isNotBlank()) "$label ($unit)" else label)
+                val uniqueLabel = if ((signalCounts[pid] ?: 0) > 1) "$label [$ecuAddress]" else label
+                add(if (unit.isNotBlank()) "$uniqueLabel ($unit)" else uniqueLabel)
             }
         }
         out.append(headerColumns.joinToString(",") { escapeCsv(it) })
         out.append('\n')
 
-        if (pids.isEmpty()) return 0
+        if (signals.isEmpty()) return 0
 
         var firstTimestampMs: Long? = null
         var bucketStartMs: Long? = null
-        val bucketValues = hashMapOf<Int, Double>()
+        val bucketValues = hashMapOf<LiveDataSignal, Double>()
         var exportedRows = 0
 
         fun flushBucket() {
@@ -61,11 +65,11 @@ object CsvSessionExporter {
             out.append(',')
             out.append(if (session.isSimulated) "true" else "false")
 
-            for (pid in pids) {
+            for (signal in signals) {
                 out.append(',')
-                val raw = bucketValues[pid]
+                val raw = bucketValues[signal]
                 if (raw != null) {
-                    val def = PidCatalog.find(pid)
+                    val def = definitions[signal.pid]
                     val converted = if (def != null) {
                         UnitConverter.convert(raw, def.unitKind, unitPreferences).first
                     } else {
@@ -91,7 +95,7 @@ object CsvSessionExporter {
                     flushBucket()
                     bucketStartMs = sample.timestampMs
                 }
-                bucketValues[sample.pid] = sample.rawValue
+                bucketValues[LiveDataSignal(sample.pid, sample.ecuAddress)] = sample.rawValue
             }
         }
 

@@ -123,10 +123,10 @@ data class WifiEndpointSettings(
         const val DEFAULT_HOST = "192.168.0.10"
         const val DEFAULT_ELM_PORT = "35000"
         const val DEFAULT_DOIP_PORT = "13400"
-        const val DEFAULT_ECU_HEX = "1000"
+        const val DEFAULT_ECU_HEX = "0000"
 
         fun sanitizeEcuHex(raw: String): String =
-            raw.filter { it.isDigit() || it.uppercaseChar() in 'A'..'F' }.uppercase().take(4)
+            raw.trim().uppercase().removePrefix("0X").filter { it in '0'..'9' || it in 'A'..'F' }.take(4)
 
         fun defaultForProfile(profile: VehicleProtocolProfile): WifiEndpointSettings {
             val isDoip = profile == VehicleProtocolProfile.DOIP_ETHERNET_UDS

@@ -41,6 +41,7 @@ import com.kaivylabs.kivitunerobd.app.DiagnosticSnapshot
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
 import com.kaivylabs.kivitunerobd.core.model.UnitPreferences
 import com.kaivylabs.kivitunerobd.core.model.VehicleProfile
+import com.kaivylabs.kivitunerobd.design.components.ConnectionStatusBanner
 import com.kaivylabs.kivitunerobd.design.components.HonestStatusBanner
 import com.kaivylabs.kivitunerobd.design.components.KiviDangerButton
 import com.kaivylabs.kivitunerobd.design.components.KiviPrimaryButton
@@ -211,8 +212,8 @@ fun DiagnosticsScreen(
         "clear_dtc" -> diagnosticSnapshot.lastClear?.let {
             localizedText(
                 language,
-                "$clearModeLabel acknowledged by ${it.respondingEcus.size.coerceAtLeast(1)} ECU(s)",
-                "$clearModeLabel dikonfirmasi oleh ${it.respondingEcus.size.coerceAtLeast(1)} ECU"
+                "$clearModeLabel verified on ${it.respondingEcus.size} ECU(s)",
+                "$clearModeLabel diverifikasi pada ${it.respondingEcus.size} ECU"
             )
         }
         "tcm_scan" -> diagnosticSnapshot.tcmScan?.let { tcm ->
@@ -337,9 +338,10 @@ fun DiagnosticsScreen(
         }
 
         if (!connectionState.isSessionActive) {
-            HonestStatusBanner(
-                title = kiviText("ECU session not active", "Sesi ECU belum aktif"),
-                message = kiviText(
+            ConnectionStatusBanner(
+                connectionState = connectionState,
+                disconnectedTitle = kiviText("ECU session not active", "Sesi ECU belum aktif"),
+                disconnectedMessage = kiviText(
                     "Connect an adapter and verify vehicle bus communication before running Mode 01 to 0A operations.",
                     "Hubungkan adaptor dan pastikan komunikasi bus kendaraan aktif sebelum menjalankan diagnostik Mode 01 hingga 0A."
                 ),

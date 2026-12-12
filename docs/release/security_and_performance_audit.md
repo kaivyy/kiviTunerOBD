@@ -11,10 +11,10 @@
   - `PendingIntent` instances use explicit package targeting (`setPackage(context.packageName)`) with `FLAG_MUTABLE` only where `UsbManager` must populate extra permission fields.
 - **SQL Injection Prevention**: Every SQLite query and statement in `SqliteStorageRepository` uses bound `?` parameters and compiled `SQLiteStatement` bindings; zero raw string concatenation of user or ECU strings into SQL.
 - **Input & Protocol Boundary Defenses**:
-  - `Elm327Session` sanitizes outgoing commands (non-empty, `<= 128` chars, strips/blocks `\r`/`\n` injection) and enforces strict half-duplex `Mutex` serialization.
+  - `Elm327Session` sanitizes outgoing commands (non-empty, `<= 128` chars, strips/blocks `\r`/`\n` injection) and serializes header changes and their associated diagnostic commands. Command traces store a bounded preview.
   - `WifiEndpointValidator` validates hostnames/IPv4 strings and rejects ports outside `1..65535` and whitespace/control characters.
-  - ISO-TP, Mode 01-0A, and J2012 decoders operate on bounds-checked arrays with explicit negative-outcome types (`ObdOutcome`), never crashing on malformed adapter responses.
-  - Custom definition importers (`OBDb` JSON and TunerPro `.adx` XML) enforce a strict 512 KB size ceiling and disable XML external entities (XXE), while UDS, JOBD, J1939, DoIP, and GM ALDL handlers enforce non-destructive read/clear boundaries (zero flash writes or seed-key cracking).
+  - ISO-TP, Mode 01-0A, and J2012 decoders operate on bounds-checked arrays with explicit negative-outcome types (`ObdOutcome`). Production diagnostics discard incomplete and out-of-sequence ISO-TP messages.
+  - Custom definition importers (`OBDb` JSON and TunerPro `.adx` XML) enforce a strict 512 KB size ceiling and disable XML external entities (XXE). Imported requests are restricted to supported read operations and require explicit activation. DTC clearing requires confirmation from the target or a verified change in its DTC state.
   - Read-Only Direct CAN TCM Scan (`DiagnosticService.scanTcmDtcs`) restricts communication to physical CAN diagnostic queries (`7E1`/`18DA18F1`, Modes `03`/`07`/`0A` and Default-Session UDS `19 02`), never issues Mode `04` / UDS `0x14` clears to transmission modules, filters out non-TCM ECU echoes, and restores ECM `ATSH`/`ATCEA` headers inside `NonCancellable`.
 - **Hardened GitHub Release Updater**:
   - `UpdateUrlValidator` and `GitHubUpdateHttpClient` restrict requests to strict HTTPS and exact GitHub hosts (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `github-releases.githubusercontent.com`), validating every HTTP redirect hop manually.
@@ -29,13 +29,14 @@
   - `LivePollingEngine` decouples raw ECU acquisition from Jetpack Compose rendering via a ~15 Hz (`65 ms`) UI emission throttle while immediately enqueueing 100% of decoded samples for SQLite recording.
   - `TelemetrySessionRecorder` buffers in memory and flushes batches inside single SQLite WAL transactions on `Dispatchers.IO`.
   - `CsvSessionExporter` streams large sessions using keyset SQLite pagination (`id > ? LIMIT 500`) without holding full logs in RAM.
+- **Zero-Allocation Hot-Path Polling**: `LivePollingEngine` uses `O(1)` `LiveTelemetryStore.hasReading(pid)` checks, `3.5s` K-Line headroom, and automatic single-ECU `ATST` response timer tuning (`ATST28` / `ATST18` with automatic fallback to baseline `ATST62` / `ATST32` on timeouts or repeated misses) while skipping redundant `3E` tester-present frames during active Mode `21xx` polling.
 - **SQLite Anti-Bloat (Schema v3)**: `KiviDatabaseHelper` configures `auto_vacuum = INCREMENTAL`, caps WAL growth (`journal_size_limit = 4 MB`, periodic checkpointing), applies 500 ms identical-value telemetry deduplication in `TelemetrySessionRecorder`, and runs `DataRetentionPolicy` pruning cleanly without blocking live polling.
 
-## 3. Verification Posture (`v0.2.2`)
+## 3. Verification Posture (`v0.2.3`)
 
 Verified via `./scripts/development/verify_local.sh`:
 
 - **Source Hygiene & Leak Checks**: `0` em dashes, `0` NUL bytes, `0` unresolved `TODO`/`FIXME` placeholders in `app/src`, and `0` local workstation paths, private keys, or secret tokens in tracked files.
-- **Unit Tests (`testDebugUnitTest`)**: `36` suites / `145` JVM unit tests covering J2012 DTC, Mode 01-0A, Suzuki / legacy K-Line KWP2000 framing and header probing, Read-Only CAN TCM scan, ISO-TP fuzzer, multi-vehicle protocols (JOBD, UDS/EV, GM ALDL, J1939, Direct K-Line, DoIP, OBDb/.adx), transports, persistent transport settings, SQLite anti-bloat, oscilloscope chart math, in-app GitHub updater, UI typography, and bilingual beginner guide/localization.
+- **Unit Tests (`testDebugUnitTest`)**: `37` suites / `173` JVM unit tests covering J2012 DTC, Mode 01-0A, Suzuki / legacy K-Line KWP2000 framing, header probing, and adaptive `ATST` fast-timer fallback, Read-Only CAN TCM scan, ISO-TP fuzzer, multi-vehicle protocols (JOBD, UDS/EV, GM ALDL, J1939, Direct K-Line, DoIP, OBDb/.adx), transports, persistent transport settings, SQLite anti-bloat, oscilloscope chart math, in-app GitHub updater, UI typography, and bilingual beginner guide/localization.
 - **Android Lint (`lintDebug`)**: `0` errors.
-- **Release Optimization**: R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), locale filtering (`en`, `in`, `id`), and META-INF trimming keep release APKs compact (~1.8 MB).
+- **Release Optimization**: R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), locale filtering (`en`, `in`, `id`), and META-INF trimming keep release APKs compact (~1.9 MB).

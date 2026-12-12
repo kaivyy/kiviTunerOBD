@@ -28,7 +28,7 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Direct GitHub Releases APK installation (omitted when packaging Play Store flavor) -->
+    <!-- Direct GitHub Releases APK installation -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Hardware adapters are optional so tablets and automotive head units can install -->

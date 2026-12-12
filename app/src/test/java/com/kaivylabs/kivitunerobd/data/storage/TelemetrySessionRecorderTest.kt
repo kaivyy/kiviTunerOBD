@@ -52,7 +52,7 @@ class TelemetrySessionRecorderTest {
         override suspend fun insertLiveSamplesBatch(sessionId: String, samples: List<LiveDataSampleRow>) {
             inserted += sessionId to samples.toList()
         }
-        override suspend fun listSessionPids(sessionId: String): List<Int> = emptyList()
+        override suspend fun listSessionSignals(sessionId: String): List<LiveDataSignal> = emptyList()
         override suspend fun streamSessionSamples(
             sessionId: String,
             chunkSize: Int,

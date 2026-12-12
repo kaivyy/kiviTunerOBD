@@ -175,8 +175,8 @@ enum class VehicleProtocolProfile(
         )
         JOBD_SUZUKI_KLINE -> localizedText(
             language,
-            "Fast-init KWP2000 (ATSP5) auto-probing Suzuki K-Line headers (8112F1 / 8111F1 / 8110F1 / C133F1) and Mode 01/21 telemetry (APV, Mega Carry, Swift, Carry).",
-            "Fast-init KWP2000 (ATSP5) dengan auto-probe header Suzuki K-Line (8112F1 / 8111F1 / 8110F1 / C133F1) dan telemetri Mode 01/21 (APV, Mega Carry, Swift, Carry)."
+            "KWP2000 Fast & 5-Baud (ATSP5/4/3) auto-probing Suzuki/ISUZU headers (8112F1 / 8111F1 / 8110F1 / C133F1), Mode 01 & Mode 21 (2100/2101).",
+            "KWP2000 Fast & 5-Baud (ATSP5/4/3) dengan auto-probe header Suzuki/ISUZU (8112F1 / 8111F1 / 8110F1 / C133F1), Mode 01 & Mode 21 (2100/2101)."
         )
         JOBD_NISSAN_KLINE -> localizedText(
             language,
@@ -210,8 +210,8 @@ enum class VehicleProtocolProfile(
         )
         RAW_KLINE_DIRECT -> localizedText(
             language,
-            "Direct USB FTDI KKL / L9637D bridge for KWP2000 Direct, VAG KW1281, BMW DS2, Consult I & pre-Euro 5 bikes.",
-            "USB FTDI KKL / L9637D langsung untuk KWP2000, VAG KW1281, BMW DS2, Consult I & motor K-Line."
+            "Direct KWP2000 fast init using a USB KKL interface with serial break support.",
+            "KWP2000 fast init langsung lewat antarmuka USB KKL yang mendukung serial break."
         )
         DOIP_ETHERNET_UDS -> localizedText(
             language,
@@ -262,8 +262,11 @@ enum class VehicleProtocolProfile(
             "ATST62"
         )
         JOBD_SUZUKI_KLINE -> listOf(
+            "ATAL",
+            "ATIB10",
+            "ATKW0",
+            "ATSW00",
             "ATSH8112F1",
-            "ATWM8112F13E",
             "ATST62"
         )
         JOBD_NISSAN_KLINE -> listOf(
@@ -281,7 +284,12 @@ enum class VehicleProtocolProfile(
     }
 
     companion object {
-        private val allowedAtCommandRegex = Regex("^(AT[A-Z0-9@=* ]{1,24}|[0-9A-F]{2,16})$")
+        private val allowedAtCommandRegex = Regex(
+            "AT(?:AL|NL|AT[0-2]|CAF[01]|CFC[01]|KW[01]|IB(?:10|48|96)|(?:ST|SW|IIA|CP|TA|RA)[0-9A-F]{2}|" +
+                "(?:SP|TP)A?[0-9A-C]|(?:SH|CRA|CF|CM)(?:[0-9A-F]{3}|[0-9A-F]{6}|[0-9A-F]{8})|WM[0-9A-F]{6}3E)"
+        )
+
+        internal fun isSafeCustomInitCommand(command: String): Boolean = allowedAtCommandRegex.matches(command)
 
         fun fromId(raw: String?): VehicleProtocolProfile =
             entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: OBD2_AUTO
@@ -290,7 +298,7 @@ enum class VehicleProtocolProfile(
             if (raw.isBlank()) return emptyList()
             return raw.split(',', ';', '\n', '\r')
                 .map { it.substringBefore('#').trim().uppercase().replace(Regex("\\s+"), "") }
-                .filter { it.isNotEmpty() && allowedAtCommandRegex.matches(it) }
+                .filter(::isSafeCustomInitCommand)
                 .distinct()
                 .take(16)
         }

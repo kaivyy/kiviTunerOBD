@@ -63,13 +63,7 @@ class SqliteStorageRepository(
 
     override suspend fun upsertVehicle(profile: VehicleProfile): Unit = withContext(Dispatchers.IO) {
         val db = helper.writableDatabase
-        val wasActive = db.rawQuery(
-            "SELECT is_active FROM vehicles WHERE id = ?",
-            arrayOf(profile.id)
-        ).use { c -> c.moveToFirst() && c.getInt(0) == 1 }
-
         val values = ContentValues().apply {
-            put("id", profile.id)
             put("manufacturer", profile.manufacturer)
             put("model", profile.model)
             if (profile.modelYear != null) put("model_year", profile.modelYear) else putNull("model_year")
@@ -93,10 +87,15 @@ class SqliteStorageRepository(
             } else {
                 putNull("custom_profile_id")
             }
-            put("is_active", if (wasActive) 1 else 0)
             put("updated_at", System.currentTimeMillis())
         }
-        db.insertWithOnConflict("vehicles", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        db.transaction(exclusive = false) {
+            // Update in place to keep the active flag and existing session foreign keys.
+            if (update("vehicles", values, "id = ?", arrayOf(profile.id)) == 0) {
+                values.put("id", profile.id)
+                insertOrThrow("vehicles", null, values)
+            }
+        }
     }
 
     override suspend fun setActiveVehicle(vehicleId: String?): Unit = withContext(Dispatchers.IO) {
@@ -445,14 +444,14 @@ class SqliteStorageRepository(
         }
     }
 
-    override suspend fun listSessionPids(sessionId: String): List<Int> = withContext(Dispatchers.IO) {
-        val out = mutableListOf<Int>()
+    override suspend fun listSessionSignals(sessionId: String): List<LiveDataSignal> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<LiveDataSignal>()
         helper.readableDatabase.rawQuery(
-            "SELECT DISTINCT pid FROM live_data_logs WHERE session_id = ? ORDER BY pid ASC",
+            "SELECT DISTINCT pid, ecu_address FROM live_data_logs WHERE session_id = ? ORDER BY pid, ecu_address",
             arrayOf(sessionId)
         ).use { c ->
             while (c.moveToNext()) {
-                out += c.getInt(0)
+                out += LiveDataSignal(c.getInt(0), c.getString(1))
             }
         }
         out

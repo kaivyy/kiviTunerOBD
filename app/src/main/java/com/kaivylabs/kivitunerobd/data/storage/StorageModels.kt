@@ -64,6 +64,8 @@ data class LiveDataSampleRow(
     val rawValue: Double
 )
 
+data class LiveDataSignal(val pid: Int, val ecuAddress: String)
+
 data class StorageStats(
     val vehicleCount: Int = 0,
     val sessionCount: Int = 0,
@@ -123,7 +125,7 @@ interface KiviStorageRepository {
     suspend fun loadSessionDtcs(sessionId: String): List<RecordedDtcEntry>
 
     suspend fun insertLiveSamplesBatch(sessionId: String, samples: List<LiveDataSampleRow>)
-    suspend fun listSessionPids(sessionId: String): List<Int>
+    suspend fun listSessionSignals(sessionId: String): List<LiveDataSignal>
     suspend fun streamSessionSamples(
         sessionId: String,
         chunkSize: Int = 500,

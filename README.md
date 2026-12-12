@@ -7,7 +7,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-API%2024%2B%20(Target%2035)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin 2.2.21](https://img.shields.io/badge/Kotlin-2.2.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202026.06.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![Version 0.2.2](https://img.shields.io/badge/Release-v0.2.2-9560F5?style=flat-square)](CHANGELOG.md)
+[![Version 0.2.3](https://img.shields.io/badge/Release-v0.2.3-9560F5?style=flat-square)](CHANGELOG.md)
 [![Android CI](https://img.shields.io/badge/GitHub%20Actions-CI%20%26%20Release-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/android_release.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 
@@ -56,10 +56,11 @@
     - Read-only **Direct CAN TCM Scan** (`7E1 -> 7E9`, `18DA18F1 -> 18DAF118`, Mode `03`/`07`/`0A` + Default-Session UDS `19 02` with NRC `0x31` fallback, strict non-TCM filter, and `NonCancellable` ECM header restoration).
     - Mode `02` Freeze Frame snapshot, Mode `01` (`0101` / `0141`) Spark & Compression Readiness, Mode `06` On-Board Monitors, Mode `05` Legacy O2 Tests, and Mode `09` VIN / Calibration ID / CVN / ECU Name / IPT counters.
 - **Multi-Vehicle Protocols & Custom Definitions**
-  - **JDM JOBD** (`Mode 21`/`13`/`18`, with automatic Suzuki K-Line header probing for APV / Mega Carry / Swift / Carry: `8112F1`, `8111F1`, `8110F1`, `C133F1`, KWP 5-baud `ATIIA13`/`8113F1`, and ISO 9141-2 `686AF1`), **UDS ISO 14229 & EV/BMS** (`0x10`/`0x22`/`0x19 02`/`0x14`/`0x3E`), **GM ALDL 8192** (Opel Blazer Mode `01` telemetry + fault masks), **SAE J1939-73** (`DM1`/`DM2` SPN/FMI heavy-duty diesel), **Direct USB K-Line** (`KWP2000`, `KW1281`, `DS2`, `Consult I`), and **DoIP ISO 13400-2**.
-  - Import custom TunerPro `.adx` XML files and `OBDb` JSON signalsets (bounded 512 KB input) into SQLite custom protocol profiles.
-- **Oscilloscope Live Telemetry, In-App Updater & Offline Storage**
-  - `List` (Min / Avg / Max + smooth sparklines), `Graph` (oscilloscope chart with `Split Lanes` / `Overlay`, zero-phase Gaussian + Fritsch-Carlson `Smooth` / raw `Sharp`, synchronized `15s`/`30s`/`60s`/`All` time zoom backed by a 70s timed ring buffer, unit-aware `minSpan` scaling, display bucket downsampling, and drag-to-inspect crosshair showing exact raw ECU readings), `Gauge` (arc/bar), and `Record` views with priority PID pinning and CAN batching.
+  - **JDM JOBD** (`Mode 21`/`13`/`18`, with `21 00`/`21 01` decoding and automatic Suzuki Pin 7 K-Line header probing: `8112F1`, `8111F1`, `8110F1`, `C133F1`, KWP 5-baud `ATIIA13`/`8113F1`, ISO 9141-2 `686AF1`), **UDS ISO 14229 & EV/BMS** (`0x10`/`0x22`/`0x19 02`/`0x14`/`0x3E`), **GM ALDL 8192** (Opel Blazer Mode `01` telemetry + fault masks), **SAE J1939-73** (`DM1`/`DM2` SPN/FMI heavy-duty diesel), **Direct USB K-Line** (KWP2000 fast init with serial break support), and **DoIP ISO 13400-2**. Note: legacy Pin 9-only SDL (`5V`) vehicles without Pin 7 K-Line are physically unsupported by standard ELM327 transceivers.
+  - Manufacturer-specific capabilities depend on the ECU, model year, connector, and adapter. Suzuki Mode 21 layouts are covered by scripted tests. Vehicle validation is tracked in the [adapter report](docs/hardware/adapter_connectivity_report.md).
+  - Import read-only TunerPro `.adx` XML files and `OBDb` JSON signalsets (up to 512 KB), then select the profile to activate it.
+- **Oscilloscope Live Telemetry, Adaptive Polling, In-App Updater & Offline Storage**
+  - `List` (Min / Avg / Max + smooth sparklines), `Graph` (oscilloscope chart with `Split Lanes` / `Overlay`, zero-phase Gaussian + Fritsch-Carlson `Smooth` / raw `Sharp`, synchronized `15s`/`30s`/`60s`/`All` time zoom backed by a 70s timed ring buffer, unit-aware `minSpan` scaling, display bucket downsampling, and drag-to-inspect crosshair showing exact raw ECU readings), `Gauge` (arc/bar), and `Record` views with priority PID pinning, CAN batching, `3.5s` K-Line poll resilience, and automatic single-ECU `ATST` fast-timer tuning with safe fallback.
   - Native Android SQLite WAL database (`kivituner_obd.db`, Schema v3 anti-bloat) with `auto_vacuum = INCREMENTAL`, 4 MB WAL checkpoint cap, 500 ms same-value telemetry dedup, auto-retention pruning, timeline playback (`1x`/`2x`/`4x`), and aligned CSV exports via Android Storage Access Framework (SAF).
   - **GitHub Releases In-App Updater** (`Settings -> App Updates`): toggleable auto-check, strict HTTPS GitHub host allowlist, manual redirect validation, 50 MB cap, fail-closed `SHA-256` verification against `SHA256SUMS.txt`, and scoped `FileProvider` APK installer for Android 7-15.
 - **Bilingual UI & Beginner-Friendly In-App Guide**
@@ -73,7 +74,7 @@
 | Layer | Library / Tool | Version |
 |---|---|---|
 | Language | Kotlin | `2.2.21` |
-| Build Plugin | Android Gradle Plugin (AGP) | `8.9.3` (Gradle `8.11.1`) |
+| Build Plugin | Android Gradle Plugin (AGP) | `8.10.1` (Gradle `8.11.1`) |
 | Android SDK | `compileSdk` / `targetSdk` / `minSdk` | `35` / `35` / `24` |
 | UI Toolkit | Jetpack Compose BOM (`material3`, `ui`, `foundation`) | `2026.06.01` |
 | Navigation | Navigation Compose | `2.9.8` |
@@ -111,7 +112,7 @@ Or run Gradle targets directly:
 This repository includes preconfigured GitHub Actions workflows so compact R8-shrunk APKs are built automatically with no credentials stored in Git:
 
 - **CI Workflow** ([`.github/workflows/android_ci.yml`](.github/workflows/android_ci.yml)): Runs source hygiene, secret/path leak checks, JVM unit tests, Android Lint, and builds debug + release APKs on every push/PR to `main`.
-- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.2.2`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
+- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.2.3`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
 
 ### Setting Up Release Signing Safely (Optional but Recommended)
 

@@ -1,11 +1,14 @@
 package com.kaivylabs.kivitunerobd.updater
 
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +35,7 @@ class AppUpdateManager(
     private val hasNetwork: (requireValidated: Boolean) -> Boolean,
     private val isObdSessionActive: () -> Boolean,
     private val canRequestPackageInstalls: () -> Boolean,
+    private val verifyApk: (File, String) -> Unit,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
@@ -47,6 +51,7 @@ class AppUpdateManager(
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
 
     private val settingsMutex = Mutex()
+    private val cacheMutex = Mutex()
     private val operationLock = Any()
     private var activeJob: Job? = null
 
@@ -54,12 +59,12 @@ class AppUpdateManager(
         "kiviTunerOBD/$currentVersionName (Android)"
 
     fun initializeAndMaybeAutoCheck(): Job = scope.launch {
-        val restored = withContext(ioDispatcher) {
+        val restored = withCache {
             restoreVerifiedCacheOrCleanLocked()
         }
         if (restored != null) {
-            if (_state.value.phase is UpdatePhase.Idle) {
-                _state.update { current ->
+            _state.update { current ->
+                if (current.phase is UpdatePhase.Idle) {
                     current.copy(
                         phase = UpdatePhase.ReadyToInstall(
                             release = restored.first,
@@ -67,7 +72,7 @@ class AppUpdateManager(
                             needsInstallPermission = !canRequestPackageInstalls()
                         )
                     )
-                }
+                } else current
             }
             return@launch
         }
@@ -86,53 +91,32 @@ class AppUpdateManager(
     }
 
     fun checkForUpdates(manual: Boolean): Job? {
-        val currentSnapshot = _state.value
-        if (currentSnapshot.phase is UpdatePhase.Downloading ||
-            currentSnapshot.phase is UpdatePhase.Verifying
-        ) {
-            return null
-        }
-
-        if (!manual) {
-            if (!currentSnapshot.settings.autoCheckEnabled || isObdSessionActive()) {
-                return null
-            }
-            val due = currentSnapshot.settings.lastCheckedAtMs == 0L ||
-                clockMs() - currentSnapshot.settings.lastCheckedAtMs >= UpdateConstants.AUTO_CHECK_INTERVAL_MS
-            if (!due) {
-                return null
-            }
-            if (!hasNetwork(true)) {
-                return null
-            }
-        } else if (!hasNetwork(false)) {
-            _state.update {
-                it.copy(phase = UpdatePhase.Error(UpdateErrorReason.OFFLINE, release = it.activeRelease))
-            }
-            return null
-        }
-
         synchronized(operationLock) {
-            val currentPhase = _state.value.phase
-            if (currentPhase is UpdatePhase.Checking ||
-                currentPhase is UpdatePhase.Downloading ||
-                currentPhase is UpdatePhase.Verifying
-            ) {
-                return activeJob
+            activeJob?.takeUnless(Job::isCompleted)?.let { return it }
+            val current = _state.value
+            if (!manual) {
+                val due = current.settings.lastCheckedAtMs == 0L ||
+                    clockMs() - current.settings.lastCheckedAtMs >= UpdateConstants.AUTO_CHECK_INTERVAL_MS
+                if (!due || !current.settings.autoCheckEnabled || isObdSessionActive() || !hasNetwork(true)) return null
+            } else if (!hasNetwork(false)) {
+                _state.update {
+                    it.copy(phase = UpdatePhase.Error(UpdateErrorReason.OFFLINE, release = it.activeRelease))
+                }
+                return null
             }
-            val previousRelease = _state.value.activeRelease
+            val previousRelease = current.activeRelease
             if (manual) {
                 _state.update { it.copy(phase = UpdatePhase.Checking) }
             }
-            val job = scope.launch {
+            return launchOperation {
                 try {
                     performCheck(manual = manual, previousRelease = previousRelease)
-                } finally {
-                    clearJobIfCurrent(coroutineContext[Job])
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (manual) reportError(UpdateErrorReason.STORAGE_ERROR, previousRelease, e.message)
                 }
             }
-            activeJob = job
-            return job
         }
     }
 
@@ -209,7 +193,7 @@ class AppUpdateManager(
                 }
 
                 if (!isNewer) {
-                    withContext(ioDispatcher) { cleanEntireCacheLocked() }
+                    withCache { cleanEntireCacheLocked() }
                     if (manual) {
                         _state.update { it.copy(phase = UpdatePhase.UpToDate(now)) }
                     } else {
@@ -218,8 +202,12 @@ class AppUpdateManager(
                     return
                 }
 
-                val restored = withContext(ioDispatcher) { restoreVerifiedCacheOrCleanLocked() }
-                if (restored != null && restored.first.tagName == release.tagName) {
+                val restored = withCache { restoreVerifiedCacheOrCleanLocked() }
+                if (restored != null &&
+                    restored.first.tagName == release.tagName &&
+                    restored.first.apkAssetName == release.apkAssetName &&
+                    restored.first.apkDownloadUrl == release.apkDownloadUrl
+                ) {
                     _state.update {
                         it.copy(
                             phase = UpdatePhase.ReadyToInstall(
@@ -237,21 +225,17 @@ class AppUpdateManager(
     }
 
     fun downloadAvailableUpdate(): Job? {
-        val release = _state.value.activeRelease ?: return null
-        if (!hasNetwork(false)) {
-            _state.update {
-                it.copy(phase = UpdatePhase.Error(UpdateErrorReason.OFFLINE, release = release))
-            }
-            return null
-        }
-
+        if (isDebugBuild) return null
         synchronized(operationLock) {
-            val currentPhase = _state.value.phase
-            if (currentPhase is UpdatePhase.Checking ||
-                currentPhase is UpdatePhase.Downloading ||
-                currentPhase is UpdatePhase.Verifying
-            ) {
-                return activeJob
+            activeJob?.takeUnless(Job::isCompleted)?.let { return it }
+            val release = when (val phase = _state.value.phase) {
+                is UpdatePhase.UpdateAvailable -> phase.release
+                is UpdatePhase.Error -> phase.release
+                else -> null
+            } ?: return null
+            if (!hasNetwork(false)) {
+                reportError(UpdateErrorReason.OFFLINE, release)
+                return null
             }
             _state.update {
                 it.copy(
@@ -262,15 +246,17 @@ class AppUpdateManager(
                     )
                 )
             }
-            val job = scope.launch {
+            return launchOperation {
                 try {
-                    performDownloadAndVerify(release)
-                } finally {
-                    clearJobIfCurrent(coroutineContext[Job])
+                    withCache { performDownloadAndVerify(release) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: InvalidUpdateApkException) {
+                    reportError(UpdateErrorReason.INVALID_APK, release, e.message)
+                } catch (e: Exception) {
+                    reportError(UpdateErrorReason.STORAGE_ERROR, release, e.message)
                 }
             }
-            activeJob = job
-            return job
         }
     }
 
@@ -324,138 +310,88 @@ class AppUpdateManager(
         }
 
         val safeFileName = release.apkAssetName
-        val partFile = withContext(ioDispatcher) {
-            updatesCacheDir.mkdirs()
-            cleanPartFilesLocked()
-            File(updatesCacheDir, "$safeFileName.part")
-        }
-
-        val downloadResult = networkClient.downloadToFile(
-            url = release.apkDownloadUrl,
-            destination = partFile,
-            maxBytes = UpdateConstants.MAX_APK_BYTES,
-            userAgent = userAgent,
-            onProgress = { bytesRead, totalBytes ->
-                val effectiveTotal = if (totalBytes > 0L) totalBytes else release.apkSizeBytes
-                _state.update { current ->
-                    if (current.phase is UpdatePhase.Downloading) {
-                        current.copy(
-                            phase = UpdatePhase.Downloading(
-                                release = release,
-                                bytesRead = bytesRead,
-                                totalBytes = effectiveTotal
+        cleanPartFilesLocked()
+        val stagingDir = File(updatesCacheDir, STAGING_DIR_NAME)
+        if (!stagingDir.mkdirs()) throw IOException("Unable to create the APK download cache.")
+        val partFile = File(stagingDir, safeFileName)
+        try {
+            val streamResult = networkClient.downloadToFile(
+                url = release.apkDownloadUrl,
+                destination = partFile,
+                maxBytes = UpdateConstants.MAX_APK_BYTES,
+                userAgent = userAgent,
+                onProgress = { bytesRead, totalBytes ->
+                    _state.update { current ->
+                        if (current.phase is UpdatePhase.Downloading) {
+                            current.copy(
+                                phase = UpdatePhase.Downloading(
+                                    release = release,
+                                    bytesRead = bytesRead,
+                                    totalBytes = totalBytes.takeIf { it > 0L } ?: release.apkSizeBytes
+                                )
                             )
-                        )
-                    } else {
-                        current
+                        } else current
                     }
                 }
-            }
-        )
-
-        val streamResult = downloadResult.getOrElse { error ->
-            withContext(ioDispatcher) { runCatching { partFile.delete() } }
-            if (error is CancellationException) throw error
-            _state.update {
-                it.copy(
-                    phase = UpdatePhase.Error(
-                        reason = UpdateErrorReason.NETWORK_ERROR,
-                        detail = error.message,
-                        release = release
-                    )
-                )
-            }
-            return
-        }
-
-        _state.update { it.copy(phase = UpdatePhase.Verifying(release)) }
-
-        val finalizeResult = withContext(ioDispatcher) {
-            if (!streamResult.sha256Hex.equals(expectedSha256, ignoreCase = true)) {
-                runCatching { partFile.delete() }
-                return@withContext Result.failure<DownloadedUpdate>(
-                    ChecksumMismatchException("Expected $expectedSha256, got ${streamResult.sha256Hex}")
-                )
-            }
-            val actualOnDiskSha = Sha256ChecksumsParser.computeFileSha256(partFile)
-            if (!actualOnDiskSha.equals(expectedSha256, ignoreCase = true)) {
-                runCatching { partFile.delete() }
-                return@withContext Result.failure<DownloadedUpdate>(
-                    ChecksumMismatchException("Disk verification mismatch")
-                )
+            ).getOrElse { error ->
+                if (error is CancellationException) throw error
+                synchronized(operationLock) {
+                    if (_state.value.phase is UpdatePhase.Downloading) {
+                        reportError(UpdateErrorReason.NETWORK_ERROR, release, error.message)
+                    }
+                }
+                return
             }
 
-            cleanEntireCacheExceptLocked(keepFileName = partFile.name)
+            synchronized(operationLock) {
+                if (_state.value.phase !is UpdatePhase.Downloading) return
+                _state.update { it.copy(phase = UpdatePhase.Verifying(release)) }
+            }
+
+            if (!streamResult.sha256Hex.equals(expectedSha256, ignoreCase = true) ||
+                !Sha256ChecksumsParser.computeFileSha256(partFile).equals(expectedSha256, ignoreCase = true)
+            ) {
+                reportError(UpdateErrorReason.CHECKSUM_MISMATCH, release)
+                return
+            }
+            verifyApk(partFile, release.versionName)
+
+            cleanEntireCacheExceptLocked(keepFileName = stagingDir.name)
             val finalFile = File(updatesCacheDir, safeFileName)
-            if (finalFile.exists()) {
-                runCatching { finalFile.delete() }
-            }
-            val renamed = partFile.renameTo(finalFile)
-            if (!renamed || !finalFile.isFile) {
-                runCatching { partFile.delete() }
-                return@withContext Result.failure<DownloadedUpdate>(
-                    IllegalStateException("Failed to finalize APK file in cache")
-                )
-            }
-
-            val downloadedAt = clockMs()
+            if (!partFile.renameTo(finalFile)) throw IOException("Failed to finalize APK file in cache.")
             val downloaded = DownloadedUpdate(
                 tagName = release.tagName,
                 apkFilePath = finalFile.absolutePath,
                 apkFileName = safeFileName,
                 sha256 = expectedSha256,
                 sizeBytes = finalFile.length(),
-                downloadedAtMs = downloadedAt
+                downloadedAtMs = clockMs()
             )
-            writeCachedMetadataLocked(release, downloaded)
-            Result.success(downloaded)
-        }
-
-        finalizeResult.fold(
-            onSuccess = { downloaded ->
-                _state.update {
-                    it.copy(
-                        phase = UpdatePhase.ReadyToInstall(
-                            release = release,
-                            downloaded = downloaded,
-                            needsInstallPermission = !canRequestPackageInstalls()
-                        )
-                    )
-                }
-            },
-            onFailure = { error ->
-                val reason = if (error is ChecksumMismatchException) {
-                    UpdateErrorReason.CHECKSUM_MISMATCH
-                } else {
-                    UpdateErrorReason.STORAGE_ERROR
-                }
-                _state.update {
-                    it.copy(
-                        phase = UpdatePhase.Error(
-                            reason = reason,
-                            detail = error.message,
-                            release = release
-                        )
-                    )
-                }
+            try {
+                writeCachedMetadataLocked(release, downloaded)
+            } catch (e: IOException) {
+                cleanEntireCacheExceptLocked(keepFileName = stagingDir.name)
+                throw e
             }
-        )
+            _state.update {
+                it.copy(
+                    phase = UpdatePhase.ReadyToInstall(
+                        release = release, downloaded = downloaded,
+                        needsInstallPermission = !canRequestPackageInstalls()
+                    )
+                )
+            }
+        } finally {
+            withContext(NonCancellable) { runCatching { stagingDir.deleteRecursively() } }
+        }
     }
 
     fun cancelDownload() {
-        val release = _state.value.activeRelease
         synchronized(operationLock) {
+            val downloading = _state.value.phase as? UpdatePhase.Downloading ?: return
             activeJob?.cancel()
-            activeJob = null
-        }
-        scope.launch(ioDispatcher) {
-            cleanPartFilesLocked()
-        }
-        _state.update { current ->
-            if (release != null) {
-                current.copy(phase = UpdatePhase.UpdateAvailable(release))
-            } else {
-                current.copy(phase = UpdatePhase.Idle)
+            _state.update {
+                it.copy(phase = UpdatePhase.UpdateAvailable(downloading.release))
             }
         }
     }
@@ -470,14 +406,9 @@ class AppUpdateManager(
     }
 
     fun refreshInstallPermission() {
-        val currentPhase = _state.value.phase
-        if (currentPhase is UpdatePhase.ReadyToInstall) {
-            val needsPerm = !canRequestPackageInstalls()
-            if (currentPhase.needsInstallPermission != needsPerm) {
-                _state.update {
-                    it.copy(phase = currentPhase.copy(needsInstallPermission = needsPerm))
-                }
-            }
+        _state.update { current ->
+            val ready = current.phase as? UpdatePhase.ReadyToInstall ?: return@update current
+            current.copy(phase = ready.copy(needsInstallPermission = !canRequestPackageInstalls()))
         }
     }
 
@@ -496,17 +427,34 @@ class AppUpdateManager(
     }
 
     fun clearCachedUpdate() {
-        val release = _state.value.activeRelease
-        scope.launch(ioDispatcher) {
-            cleanEntireCacheLocked()
-        }
-        _state.update { current ->
-            if (current.phase is UpdatePhase.ReadyToInstall && release != null) {
-                current.copy(phase = UpdatePhase.UpdateAvailable(release))
-            } else {
-                current
+        synchronized(operationLock) {
+            if (activeJob?.isCompleted == false) return
+            val ready = _state.value.phase as? UpdatePhase.ReadyToInstall ?: return
+            launchOperation {
+                withCache { cleanEntireCacheLocked() }
+                _state.update { it.copy(phase = UpdatePhase.UpdateAvailable(ready.release)) }
             }
         }
+    }
+
+    private fun launchOperation(action: suspend () -> Unit): Job {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                action()
+            } finally {
+                clearJobIfCurrent(coroutineContext[Job])
+            }
+        }
+        activeJob = job
+        job.start()
+        return job
+    }
+
+    private suspend fun <T> withCache(action: suspend () -> T): T =
+        cacheMutex.withLock { withContext(ioDispatcher) { action() } }
+
+    private fun reportError(reason: UpdateErrorReason, release: UpdateReleaseInfo?, detail: String? = null) {
+        _state.update { it.copy(phase = UpdatePhase.Error(reason, detail, release)) }
     }
 
     private fun updateAndPersistSettingsAsync(transform: (AppUpdateSettings) -> AppUpdateSettings) {
@@ -542,6 +490,10 @@ class AppUpdateManager(
 
     private fun restoreVerifiedCacheOrCleanLocked(): Pair<UpdateReleaseInfo, DownloadedUpdate>? {
         if (!updatesCacheDir.exists()) return null
+        if (isDebugBuild) {
+            cleanEntireCacheLocked()
+            return null
+        }
         cleanPartFilesLocked()
 
         val metaFile = File(updatesCacheDir, META_FILE_NAME)
@@ -602,13 +554,17 @@ class AppUpdateManager(
         }
 
         val apkFile = File(updatesCacheDir, apkAssetName)
-        if (!apkFile.isFile || apkFile.length() < UpdateConstants.MIN_APK_BYTES) {
+        if (!apkFile.isFile || apkFile.length() !in UpdateConstants.MIN_APK_BYTES..UpdateConstants.MAX_APK_BYTES) {
             cleanEntireCacheLocked()
             return null
         }
 
         val actualSha = runCatching { Sha256ChecksumsParser.computeFileSha256(apkFile) }.getOrNull()
         if (actualSha == null || !actualSha.equals(expectedSha, ignoreCase = true)) {
+            cleanEntireCacheLocked()
+            return null
+        }
+        if (runCatching { verifyApk(apkFile, versionName) }.isFailure) {
             cleanEntireCacheLocked()
             return null
         }
@@ -666,6 +622,7 @@ class AppUpdateManager(
     private fun cleanPartFilesLocked() {
         val files = updatesCacheDir.listFiles() ?: return
         files.filter { it.isFile && it.name.endsWith(".part") }.forEach { runCatching { it.delete() } }
+        runCatching { File(updatesCacheDir, STAGING_DIR_NAME).deleteRecursively() }
     }
 
     private fun cleanEntireCacheLocked() {
@@ -683,10 +640,9 @@ class AppUpdateManager(
     private fun String.sanitizeSingleLine(): String =
         replace('\r', ' ').replace('\n', ' ').trim()
 
-    private class ChecksumMismatchException(message: String) : IllegalStateException(message)
-
     private companion object {
         const val META_FILE_NAME = "cached_update.meta"
         const val NOTES_FILE_NAME = "cached_notes.txt"
+        const val STAGING_DIR_NAME = "pending"
     }
 }

@@ -167,6 +167,8 @@ class LiveTelemetryStore(
     private val consecutiveMisses = mutableMapOf<Int, Int>()
     private val readings = mutableMapOf<Int, DecodedPidReading>()
     private val ringBuffers = mutableMapOf<Int, ArrayDeque<RawSample>>()
+    private val historyValues = mutableMapOf<Int, List<Double>>()
+    private val historyTimes = mutableMapOf<Int, List<Long>>()
     private val accumulators = mutableMapOf<Int, RunningAccumulator>()
     private val recentSampleTimestamps = ArrayDeque<Long>()
     private var adapterVoltage: TelemetryValue = TelemetryValue.Unavailable("Not connected")
@@ -180,6 +182,8 @@ class LiveTelemetryStore(
         consecutiveMisses.clear()
         readings.clear()
         ringBuffers.clear()
+        historyValues.clear()
+        historyTimes.clear()
         accumulators.clear()
         recentSampleTimestamps.clear()
         adapterVoltage = TelemetryValue.Unavailable("Awaiting ATRV")
@@ -193,6 +197,8 @@ class LiveTelemetryStore(
         consecutiveMisses.clear()
         readings.clear()
         ringBuffers.clear()
+        historyValues.clear()
+        historyTimes.clear()
         accumulators.clear()
         recentSampleTimestamps.clear()
         adapterVoltage = TelemetryValue.Unavailable("Not connected")
@@ -224,6 +230,8 @@ class LiveTelemetryStore(
             val lastTs = buffer.lastOrNull()?.timestampMs
             val ts = if (lastTs != null && rawTs < lastTs) lastTs else rawTs
             buffer.addLast(RawSample(timestampMs = ts, value = reading.value))
+            historyValues.remove(pid)
+            historyTimes.remove(pid)
             val cap = maxSamplesPerPid.coerceAtLeast(1)
             while (buffer.size > cap) {
                 buffer.removeFirst()
@@ -295,11 +303,17 @@ class LiveTelemetryStore(
         consecutiveMisses.keys.removeAll { !isBuiltIn(it) }
         readings.keys.removeAll { !isBuiltIn(it) }
         ringBuffers.keys.removeAll { !isBuiltIn(it) }
+        historyValues.keys.removeAll { !isBuiltIn(it) }
+        historyTimes.keys.removeAll { !isBuiltIn(it) }
         accumulators.keys.removeAll { !isBuiltIn(it) }
         if (newDynamicPids.isNotEmpty()) {
             supported.addAll(newDynamicPids)
             dropped.removeAll(newDynamicPids.toSet())
         }
+    }
+
+    fun hasReading(pid: Int): Boolean = synchronized(lock) {
+        pid in readings
     }
 
     fun activeCandidates(): Set<Int> = synchronized(lock) {
@@ -315,13 +329,17 @@ class LiveTelemetryStore(
                 .coerceAtLeast(1_000L)
             sampleCount * 1000.0 / spanMs
         }
+        for ((pid, buffer) in ringBuffers) {
+            historyValues.getOrPut(pid) { buffer.map { it.value } }
+            historyTimes.getOrPut(pid) { buffer.map { it.timestampMs } }
+        }
         LiveTelemetrySnapshot(
             isConnected = isConnected,
             supportedPids = supported.toSet(),
             droppedUnsupportedPids = dropped.toSet(),
             latestReadings = readings.toMap(),
-            histories = ringBuffers.mapValues { (_, deque) -> deque.map { it.value } },
-            historyTimestamps = ringBuffers.mapValues { (_, deque) -> deque.map { it.timestampMs } },
+            histories = historyValues.toMap(),
+            historyTimestamps = historyTimes.toMap(),
             statsByPid = accumulators.mapValues { (_, acc) -> acc.toStats() },
             samplesPerSecond = rateHz,
             adapterVoltage = adapterVoltage,

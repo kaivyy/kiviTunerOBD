@@ -89,6 +89,17 @@ object DtcDecoder {
         return results
     }
 
+    internal fun hasCompleteCodeList(message: EcuMessage, protocolFamily: ProtocolFamily): Boolean {
+        val payload = message.payload
+        val carriesCount = message.framing == WireFraming.ISO_TP_CAN11 ||
+            message.framing == WireFraming.ISO_TP_CAN29 || message.framing == WireFraming.HEADERLESS_MULTIFRAME ||
+            protocolFamily == ProtocolFamily.CAN_11BIT || protocolFamily == ProtocolFamily.CAN_29BIT ||
+            dtcStartOffset(message, protocolFamily) == 2
+        if (!carriesCount) return payload.isNotEmpty() && (payload.size - 1) % 2 == 0
+        if (payload.size < 2) return false
+        return (payload[1].toInt() and 0xFF) <= (payload.size - 2) / 2
+    }
+
     private fun dtcStartOffset(msg: EcuMessage, protocolFamily: ProtocolFamily): Int {
         val p = msg.payload
         if (p.size < 2) return 1

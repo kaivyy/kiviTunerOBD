@@ -31,7 +31,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kaivylabs.kivitunerobd.core.model.ConnectionState
 import com.kaivylabs.kivitunerobd.core.model.TelemetryValue
+import com.kaivylabs.kivitunerobd.design.i18n.kiviText
 import com.kaivylabs.kivitunerobd.design.icons.KiviIcons
 import com.kaivylabs.kivitunerobd.design.theme.KiviShapes
 import com.kaivylabs.kivitunerobd.design.theme.KiviTheme
@@ -375,7 +377,8 @@ fun HonestStatusBanner(
     message: String,
     actionLabel: String,
     onAction: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isError: Boolean = false
 ) {
     val colors = KiviTheme.colors
     Column(
@@ -383,7 +386,7 @@ fun HonestStatusBanner(
             .fillMaxWidth()
             .clip(KiviShapes.Medium)
             .background(colors.surface)
-            .border(1.dp, colors.border, KiviShapes.Medium)
+            .border(1.dp, if (isError) colors.danger.copy(alpha = 0.55f) else colors.border, KiviShapes.Medium)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -394,7 +397,7 @@ fun HonestStatusBanner(
             Icon(
                 imageVector = KiviIcons.AlertCircle,
                 contentDescription = null,
-                tint = colors.warning,
+                tint = if (isError) colors.danger else colors.warning,
                 modifier = Modifier.size(18.dp)
             )
             Text(
@@ -413,4 +416,38 @@ fun HonestStatusBanner(
             onClick = onAction
         )
     }
+}
+
+@Composable
+fun ConnectionStatusBanner(
+    connectionState: ConnectionState,
+    disconnectedTitle: String,
+    disconnectedMessage: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    activeProfileLabel: String? = null
+) {
+    val isError = connectionState is ConnectionState.Error
+    val title = if (isError) {
+        kiviText("Adapter connection lost", "Koneksi adaptor terputus")
+    } else {
+        disconnectedTitle
+    }
+    val message = if (connectionState is ConnectionState.Error) {
+        val profileSuffix = activeProfileLabel?.let { label ->
+            kiviText("\nActive profile: $label", "\nProfil aktif: $label")
+        }.orEmpty()
+        "${connectionState.message}$profileSuffix"
+    } else {
+        disconnectedMessage
+    }
+    HonestStatusBanner(
+        title = title,
+        message = message,
+        actionLabel = actionLabel,
+        onAction = onAction,
+        modifier = modifier,
+        isError = isError
+    )
 }

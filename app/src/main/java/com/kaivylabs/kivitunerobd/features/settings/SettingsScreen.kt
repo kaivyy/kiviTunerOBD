@@ -415,8 +415,8 @@ fun LivePollingSettingsScreen(
     KiviSubpageScaffold(
         title = kiviText("Live Polling Settings", "Pengaturan Polling Live"),
         subtitle = kiviText(
-            "Adjust OBD-II refresh cadence and CAN batching",
-            "Atur jeda pembaruan OBD-II dan pengelompokan CAN"
+            "Adjust OBD-II refresh cadence, CAN batching, and single-ECU timer tuning",
+            "Atur kecepatan baca OBD-II, grup CAN, dan penalaan timer ECU tunggal"
         ),
         onBack = onBack,
         modifier = modifier
@@ -499,6 +499,33 @@ fun LivePollingSettingsScreen(
                 color = if (multiPidEnabled) colors.success else colors.textSecondary,
                 maxLines = 1,
                 softWrap = false
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(KiviShapes.Small)
+                .background(colors.surface)
+                .border(1.dp, colors.border, KiviShapes.Small)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = kiviText(
+                    "Adaptive Timing & K-Line Stability",
+                    "Penalaan Cepat & Stabilitas K-Line"
+                ),
+                style = KiviTypography.cardTitle,
+                color = colors.textPrimary
+            )
+            Text(
+                text = kiviText(
+                    "Single-ECU sessions automatically trim adapter ATST idle wait after the first valid reply (restoring standard timing on misses) while K-Line protocols retain 3.5s poll headroom.",
+                    "Saat hanya 1 ECU aktif, jeda tunggu ATST adaptor otomatis dipercepat setelah respons valid pertama (kembali ke standar jika miss) sementara protokol K-Line memakai batas tunggu 3,5 detik agar stabil."
+                ),
+                style = KiviTypography.caption,
+                color = colors.textSecondary
             )
         }
     }

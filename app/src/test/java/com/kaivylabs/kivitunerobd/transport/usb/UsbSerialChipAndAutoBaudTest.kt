@@ -11,6 +11,13 @@ import org.junit.Test
 class UsbSerialChipAndAutoBaudTest {
 
     @Test
+    fun `native CH34x break preserves unrelated UART bits`() {
+        val on = UsbSerialChip.ch34xBreakRegisterValue(0xCBA7, enabled = true)
+        assertEquals(0x8BA6, on)
+        assertEquals(0xCBA7, UsbSerialChip.ch34xBreakRegisterValue(on, enabled = false))
+    }
+
+    @Test
     fun `chip matcher identifies FTDI CP210x CH34x PL2303 and CDC-ACM correctly`() {
         assertEquals(UsbChipFamily.FTDI, UsbSerialChip.match(0x0403, 0x6001))
         assertEquals(UsbChipFamily.FTDI, UsbSerialChip.match(0x0403, 0x6015))

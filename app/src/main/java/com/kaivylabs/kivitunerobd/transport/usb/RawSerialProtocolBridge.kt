@@ -1,6 +1,7 @@
 package com.kaivylabs.kivitunerobd.transport.usb
 
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.AdxProfile
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.AdxDefinitionParser
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.GmAldlProtocol
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.RawKlineProtocols
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
@@ -9,10 +10,13 @@ import com.kaivylabs.kivitunerobd.transport.TransportCapabilities
 import com.kaivylabs.kivitunerobd.transport.TransportClosedException
 import com.kaivylabs.kivitunerobd.transport.TransportType
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -28,7 +32,7 @@ class RawSerialProtocolBridge(
     private val responseTimeoutMs: Long = 1_200L
 ) : ObdTransport {
 
-    private val _incomingBytes = Channel<ByteArray>(Channel.UNLIMITED)
+    private val _incomingBytes = Channel<ByteArray>(1)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
     override val transportType: TransportType = TransportType.USB_RAW_SERIAL
     override val capabilities: TransportCapabilities = TransportCapabilities(
@@ -46,22 +50,40 @@ class RawSerialProtocolBridge(
     private val cmdBuffer = StringBuilder()
 
     override suspend fun open() {
-        rawTransport.open()
-        if (rawTransport is UsbSerialTransport) {
-            rawTransport.configureBaud(baudRate)
-            if (profile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
-                // ISO 14230-2 25ms low / 25ms high Fast-Init pulse followed by StartCommunication (0x81).
-                rawTransport.setBreak(true)
-                delay(25L)
-                rawTransport.setBreak(false)
-                delay(25L)
-                runCatching {
-                    val startPkt = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket()
-                    exchangeBinary(startPkt, 600L)
+        try {
+            rawTransport.open()
+            if (rawTransport is UsbSerialTransport) {
+                rawTransport.configureBaud(baudRate)
+                if (profile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
+                    initializeKline(rawTransport)
+                }
+            }
+            isOpen = true
+        } catch (error: Exception) {
+            withContext(NonCancellable) { runCatching { rawTransport.close() } }
+            throw error
+        }
+    }
+
+    private suspend fun initializeKline(usb: UsbSerialTransport) {
+        var breakAsserted = false
+        try {
+            withContext(NonCancellable) { breakAsserted = usb.setBreak(true) }
+            if (!breakAsserted) throw IOException("USB adapter cannot assert the K-Line fast-init break.")
+            delay(25L)
+        } finally {
+            if (breakAsserted) {
+                withContext(NonCancellable) {
+                    if (!usb.setBreak(false)) throw IOException("USB adapter could not release the K-Line fast-init break.")
                 }
             }
         }
-        isOpen = true
+        delay(25L)
+        val request = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket()
+        val response = exchangeBinary(request, 600L) { extractKlineReply(it, request, requestedService = 0x81) }
+        if (response == null || response.payload.size < 3 || response.payload[0] != 0xC1.toByte()) {
+            throw IOException("No valid KWP2000 StartCommunication response after fast init.")
+        }
     }
 
     override suspend fun write(bytes: ByteArray) {
@@ -116,24 +138,30 @@ class RawSerialProtocolBridge(
     private suspend fun handleAldlCommand(upper: String) {
         when (upper) {
             "ALDL_POLL", "0100", "ALDL_DTC" -> {
-                val req = customAdx?.requestBytes ?: GmAldlProtocol.buildMode1Request()
-                val raw = exchangeBinary(req, responseTimeoutMs)
-                val frame = GmAldlProtocol.stripEchoAndExtractFrame(raw, req)
-                if (frame != null) {
-                    val hex = frame.joinToString(" ") { hex2(it.toInt()) }
-                    emitAscii("ALDL $hex\r>")
-                } else {
-                    emitAscii("NO DATA\r>")
+                val req = if (upper == "ALDL_DTC") GmAldlProtocol.buildMode1Request()
+                    else customAdx?.requestBytes ?: GmAldlProtocol.buildMode1Request()
+                if (!AdxDefinitionParser.isReadOnlyRequest(req)) {
+                    emitAscii("?\r>")
+                    return
                 }
+                val frame = exchangeBinary(req, responseTimeoutMs) { raw ->
+                    GmAldlProtocol.stripEchoAndExtractFrame(raw, req) { candidate ->
+                        candidate[0] == req[0] && candidate[2] == req[2] && candidate.size >= 5
+                    }
+                }
+                val response = frame?.joinToString(" ") { hex2(it.toInt()) }
+                emitAscii(if (response == null) "NO DATA\r>" else "ALDL $response\r>")
             }
             "ALDL_CLEAR", "04" -> {
-                val req = GmAldlProtocol.buildClearDtcRequest()
-                runCatching { exchangeBinary(req, 600L) }
-                emitAscii("44\r>")
+                // The diagnostic service verifies the effect with another Mode 1 read.
+                rawTransport.write(GmAldlProtocol.buildClearDtcRequest())
+                emitAscii("NO DATA\r>")
             }
             else -> emitAscii("NO DATA\r>")
         }
     }
+
+    private data class KlineReply(val sourceAddress: Byte, val payload: ByteArray)
 
     private suspend fun handleRawKlineCommand(upper: String) {
         val hexSource = when (upper) {
@@ -148,44 +176,60 @@ class RawSerialProtocolBridge(
             return
         }
         val frame = RawKlineProtocols.Kwp2000Direct.buildFrame(0x33, 0xF1, serviceBytes)
-        val rawReply = exchangeBinary(frame, responseTimeoutMs)
-        val replyNoEcho = if (rawReply.size >= frame.size && rawReply.copyOfRange(0, frame.size).contentEquals(frame)) {
-            rawReply.copyOfRange(frame.size, rawReply.size)
-        } else {
-            rawReply
+        val reply = exchangeBinary(frame, responseTimeoutMs) { raw ->
+            extractKlineReply(raw, frame, requestedService = serviceBytes[0].toInt() and 0xFF)
         }
-        val payload = RawKlineProtocols.Kwp2000Direct.extractPayload(replyNoEcho)
-        if (payload != null && payload.isNotEmpty()) {
-            val hex = payload.joinToString(" ") { hex2(it.toInt()) }
-            val cs = RawKlineProtocols.Kwp2000Direct.checksum(byteArrayOf(0x48, 0x6B, 0x10) + payload)
-            emitAscii("48 6B 10 $hex ${hex2(cs)}\r>")
+        if (reply != null) {
+            val hex = reply.payload.joinToString(" ") { hex2(it.toInt()) }
+            val cs = RawKlineProtocols.Kwp2000Direct.checksum(byteArrayOf(0x48, 0x6B, reply.sourceAddress) + reply.payload)
+            emitAscii("48 6B ${hex2(reply.sourceAddress.toInt())} $hex ${hex2(cs)}\r>")
         } else {
             emitAscii("NO DATA\r>")
         }
     }
 
-    private suspend fun exchangeBinary(tx: ByteArray, timeoutMs: Long): ByteArray {
-        while (rawTransport.incomingBytes.tryReceive().isSuccess) {
-            // Drain stale RX bytes before half-duplex exchange.
+    private fun extractKlineReply(raw: ByteArray, request: ByteArray, requestedService: Int): KlineReply? {
+        val echoBytes = minOf(raw.size, request.size)
+        val hasEcho = (0 until echoBytes).all { raw[it] == request[it] }
+        val start = if (hasEcho) request.size else 0
+        for (index in start..(raw.size - 5)) {
+            val format = raw[index].toInt() and 0xFF
+            if ((format and 0x80) == 0 || raw[index + 1] != request[2]) continue
+            val inlineLength = format and 0x3F
+            val width = if (inlineLength == 0) 4 else 3
+            val payloadLength = if (inlineLength == 0) raw[index + 3].toInt() and 0xFF else inlineLength
+            val end = index + width + payloadLength + 1
+            if (payloadLength == 0 || end > raw.size) continue
+            val frame = raw.copyOfRange(index, end)
+            val payload = RawKlineProtocols.Kwp2000Direct.extractPayload(frame) ?: continue
+            val positive = payload.firstOrNull() == (requestedService + 0x40).toByte()
+            val negative = payload.size == 3 && payload[0] == 0x7F.toByte() &&
+                payload[1] == requestedService.toByte() && payload[2] != 0x78.toByte()
+            if (positive || negative) return KlineReply(frame[2], payload)
         }
+        return null
+    }
+
+    private suspend fun <T> exchangeBinary(
+        tx: ByteArray,
+        timeoutMs: Long,
+        decode: (ByteArray) -> T?
+    ): T? {
+        var drained = 0
+        while (drained < MAX_RAW_READ_CHUNKS && rawTransport.incomingBytes.tryReceive().isSuccess) drained++
         rawTransport.write(tx)
         val collected = ByteArrayOutputStream()
-        withTimeoutOrNull(timeoutMs) {
-            while (true) {
-                val chunk = rawTransport.incomingBytes.receiveCatching().getOrNull() ?: break
-                collected.write(chunk)
-                val current = collected.toByteArray()
-                if (profile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER) {
-                    if (GmAldlProtocol.stripEchoAndExtractFrame(current, tx) != null) break
-                } else {
-                    val hasEcho = current.size >= tx.size &&
-                        current.copyOfRange(0, tx.size).contentEquals(tx)
-                    val candidate = if (hasEcho) current.copyOfRange(tx.size, current.size) else current
-                    if (RawKlineProtocols.Kwp2000Direct.extractPayload(candidate) != null) break
+        return withTimeoutOrNull(timeoutMs) {
+            for (chunk in rawTransport.incomingBytes) {
+                if (chunk.size > MAX_RAW_RESPONSE_BYTES - collected.size()) {
+                    throw IOException("USB diagnostic response exceeded the supported size.")
                 }
+                collected.write(chunk)
+                val reply = decode(collected.toByteArray())
+                if (reply != null) return@withTimeoutOrNull reply
             }
+            throw TransportClosedException("USB diagnostic link closed while reading the response.")
         }
-        return collected.toByteArray()
     }
 
     private fun parseHexBytes(hex: String): ByteArray {
@@ -202,7 +246,9 @@ class RawSerialProtocolBridge(
 
     private fun emitAscii(text: String) {
         if (isOpen) {
-            _incomingBytes.trySend(text.toByteArray(Charsets.US_ASCII))
+            if (_incomingBytes.trySend(text.toByteArray(Charsets.US_ASCII)).isFailure) {
+                throw TransportClosedException("USB bridge could not queue a response.")
+            }
         }
     }
 
@@ -210,5 +256,7 @@ class RawSerialProtocolBridge(
 
     private companion object {
         val nextGeneration = AtomicLong(0L)
+        const val MAX_RAW_READ_CHUNKS = 64
+        const val MAX_RAW_RESPONSE_BYTES = 8192
     }
 }

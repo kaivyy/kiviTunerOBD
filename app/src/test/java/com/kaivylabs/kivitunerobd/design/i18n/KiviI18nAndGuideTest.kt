@@ -66,7 +66,7 @@ class KiviI18nAndGuideTest {
         override suspend fun replaceSessionDtcs(sessionId: String, dtcs: List<DtcRecord>) = Unit
         override suspend fun loadSessionDtcs(sessionId: String): List<RecordedDtcEntry> = emptyList()
         override suspend fun insertLiveSamplesBatch(sessionId: String, samples: List<LiveDataSampleRow>) = Unit
-        override suspend fun listSessionPids(sessionId: String): List<Int> = emptyList()
+        override suspend fun listSessionSignals(sessionId: String): List<com.kaivylabs.kivitunerobd.data.storage.LiveDataSignal> = emptyList()
         override suspend fun streamSessionSamples(
             sessionId: String,
             chunkSize: Int,

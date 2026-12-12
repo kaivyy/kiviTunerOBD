@@ -2,15 +2,17 @@ package com.kaivylabs.kivitunerobd.diagnostic.elm327
 
 import com.kaivylabs.kivitunerobd.transport.ObdTransport
 import com.kaivylabs.kivitunerobd.transport.TransportClosedException
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class CommandTrace(
@@ -28,11 +30,13 @@ data class CommandTrace(
 class Elm327Session(
     private val transport: ObdTransport,
     private val maxTraces: Int = 500,
-    private val resyncTimeoutMs: Long = 1_500L,
+    private val resyncTimeoutMs: Long = 3_000L,
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val commandMutex = Mutex()
-    private val suspendDepth = AtomicInteger(0)
+    private val transactionMutex = Mutex()
+    private val pollingLock = Any()
+    private var suspendDepth = 0
     private val _isPollingSuspended = MutableStateFlow(false)
     val isPollingSuspended: StateFlow<Boolean> = _isPollingSuspended.asStateFlow()
 
@@ -41,81 +45,72 @@ class Elm327Session(
 
     fun recentTraces(): List<CommandTrace> = synchronized(traceLock) { traceBuffer.toList() }
 
-    fun suspendPolling() {
-        if (suspendDepth.incrementAndGet() > 0) {
+    suspend fun <T> withPollingSuspended(block: suspend () -> T): T {
+        synchronized(pollingLock) {
+            suspendDepth++
             _isPollingSuspended.value = true
         }
-    }
-
-    fun resumePolling() {
-        val next = suspendDepth.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
-        if (next == 0) {
-            _isPollingSuspended.value = false
+        return try {
+            withCommandTransaction(block)
+        } finally {
+            synchronized(pollingLock) {
+                _isPollingSuspended.value = --suspendDepth > 0
+            }
         }
     }
 
-    suspend inline fun <T> withPollingSuspended(crossinline block: suspend () -> T): T {
-        suspendPolling()
-        return try {
-            block()
-        } finally {
-            resumePolling()
+    internal suspend fun <T> withCommandTransaction(block: suspend () -> T): T {
+        if (coroutineContext[SessionTransaction]?.session === this) return block()
+        return transactionMutex.withLock {
+            withContext(SessionTransaction(this)) { block() }
         }
     }
 
     suspend fun executeRaw(command: String, timeoutMs: Long = 4_000L): ObdOutcome<String> {
         val sanitized = command.trim()
-        if (sanitized.isEmpty() || sanitized.length > 128 || sanitized.contains('\r') || sanitized.contains('\n')) {
+        if (sanitized.isEmpty() || sanitized.length > 128 || sanitized.any { it !in ' '..'~' }) {
             return ObdOutcome.ParseFailure("Invalid command format", command)
         }
-        if (!transport.isOpen) {
-            return ObdOutcome.TransportFailure("Transport is closed")
-        }
-
-        return commandMutex.withLock {
-            val startedAt = clockMs()
-            drainStaleIncomingBytes()
-
-            val payload = "$sanitized\r".toByteArray(Charsets.US_ASCII)
-            try {
-                transport.write(payload)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                recordTrace(sanitized, "", clockMs() - startedAt, startedAt, succeeded = false)
-                return@withLock ObdOutcome.TransportFailure(e.message ?: "Write failed", e)
-            }
-
-            val collected = StringBuilder()
-            try {
-                withTimeout(timeoutMs) {
-                    readUntilPrompt(collected)
-                }
-                val raw = collected.toString()
-                recordTrace(sanitized, raw, clockMs() - startedAt, startedAt, succeeded = true)
-                ObdOutcome.Success(raw)
-            } catch (_: TimeoutCancellationException) {
-                // Attempt '\r' resync so an adapter mid-search does not swallow the next command.
-                val resynced = attemptResync()
-                if (!resynced) {
-                    runCatching { transport.close() }
-                }
-                recordTrace(sanitized, collected.toString(), clockMs() - startedAt, startedAt, succeeded = false)
-                ObdOutcome.Timeout(sanitized, timeoutMs, resynced)
-            } catch (e: TransportClosedException) {
-                recordTrace(sanitized, collected.toString(), clockMs() - startedAt, startedAt, succeeded = false)
-                ObdOutcome.TransportFailure(e.message ?: "Transport closed", e)
-            } catch (e: CancellationException) {
-                runCatching { transport.close() }
-                throw e
-            } catch (e: Exception) {
-                recordTrace(sanitized, collected.toString(), clockMs() - startedAt, startedAt, succeeded = false)
-                ObdOutcome.TransportFailure(e.message ?: "Read failed", e)
-            }
+        return withCommandTransaction {
+            commandMutex.withLock { exchangeCommand(sanitized, timeoutMs) }
         }
     }
 
+    private suspend fun exchangeCommand(command: String, timeoutMs: Long): ObdOutcome<String> {
+        if (!transport.isOpen) return ObdOutcome.TransportFailure("Transport is closed")
+        val startedAt = clockMs()
+        val collected = StringBuilder()
+        if (!drainStaleIncomingBytes()) {
+            closeUnusableTransport()
+            return ObdOutcome.TransportFailure("Adapter continued sending data before a new command")
+        }
+
+        val outcome = try {
+            transport.write("$command\r".toByteArray(Charsets.US_ASCII))
+            val response = withTimeoutOrNull(timeoutMs) {
+                readUntilPrompt(collected)
+                collected.toString()
+            }
+            if (response != null) {
+                ObdOutcome.Success(response)
+            } else {
+                val resynced = attemptResync()
+                if (!resynced) closeUnusableTransport()
+                ObdOutcome.Timeout(command, timeoutMs, resynced)
+            }
+        } catch (e: CancellationException) {
+            closeUnusableTransport()
+            throw e
+        } catch (e: Exception) {
+            closeUnusableTransport()
+            ObdOutcome.TransportFailure(e.message ?: "Adapter exchange failed", e)
+        }
+        recordTrace(command, collected.take(MAX_TRACE_CHARS).toString(), clockMs() - startedAt, startedAt, outcome is ObdOutcome.Success)
+        return outcome
+    }
+
     private suspend fun readUntilPrompt(out: StringBuilder) {
+        var bytesRead = 0
         while (true) {
             val chunkResult = transport.incomingBytes.receiveCatching()
             val chunk = chunkResult.getOrNull()
@@ -124,14 +119,14 @@ class Elm327Session(
                     chunkResult.exceptionOrNull()
                 )
             for (b in chunk) {
+                if (++bytesRead > MAX_RESPONSE_BYTES) {
+                    throw TransportClosedException("Adapter response exceeded $MAX_RESPONSE_BYTES bytes without a prompt")
+                }
                 val code = b.toInt() and 0xFF
                 if (code == 0) continue
                 val ch = code.toChar()
                 out.append(ch)
                 if (ch == '>') {
-                    return
-                }
-                if (out.length >= MAX_RESPONSE_BYTES) {
                     return
                 }
             }
@@ -140,16 +135,24 @@ class Elm327Session(
 
     private suspend fun attemptResync(): Boolean {
         return try {
+            // Give slow 5-baud K-Line clones a brief grace window to emit their late prompt before interrupting.
+            if (resyncTimeoutMs >= 400L) {
+                val lateDiscard = StringBuilder()
+                val latePrompt = withTimeoutOrNull(minOf(250L, resyncTimeoutMs / 4)) {
+                    readUntilPrompt(lateDiscard)
+                    true
+                } ?: false
+                if (latePrompt) {
+                    return drainStaleIncomingBytes()
+                }
+            }
             transport.write(byteArrayOf('\r'.code.toByte()))
             val discard = StringBuilder()
             val finished = withTimeoutOrNull(resyncTimeoutMs) {
                 readUntilPrompt(discard)
                 true
             } ?: false
-            if (finished) {
-                drainStaleIncomingBytes()
-            }
-            finished
+            finished && drainStaleIncomingBytes()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -157,11 +160,17 @@ class Elm327Session(
         }
     }
 
-    private fun drainStaleIncomingBytes() {
-        while (true) {
+    private fun drainStaleIncomingBytes(): Boolean {
+        repeat(MAX_STALE_CHUNKS) {
             val result = transport.incomingBytes.tryReceive()
-            if (!result.isSuccess) break
+            if (!result.isSuccess) return !result.isClosed
         }
+        return false
+    }
+
+    internal suspend fun closeUnusableTransport() = withContext(NonCancellable) {
+        runCatching { transport.close() }
+        Unit
     }
 
     private fun recordTrace(
@@ -188,7 +197,13 @@ class Elm327Session(
         }
     }
 
+    private class SessionTransaction(val session: Elm327Session) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<SessionTransaction>
+    }
+
     private companion object {
         const val MAX_RESPONSE_BYTES = 65_536
+        const val MAX_TRACE_CHARS = 2_048
+        const val MAX_STALE_CHUNKS = 128
     }
 }

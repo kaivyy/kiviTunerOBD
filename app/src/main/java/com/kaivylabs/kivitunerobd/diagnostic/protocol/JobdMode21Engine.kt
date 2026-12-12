@@ -16,6 +16,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.pid.UnitKind
 object JobdMode21Engine {
 
     val defaultLocalPids = listOf(0x01, 0x03, 0x04)
+    val block00LocalPids = listOf(0x00)
 
     fun decodeMode21(
         localPid: Int,
@@ -25,13 +26,15 @@ object JobdMode21Engine {
         val out = mutableListOf<DecodedPidReading>()
         for (msg in messages) {
             val p = msg.payload
-            if (p.size < 3) continue
+            if (msg.sequenceError || p.size < 3) continue
             if ((p[0].toInt() and 0xFF) != 0x61 || (p[1].toInt() and 0xFF) != (localPid and 0xFF)) {
                 continue
             }
             val data = p.copyOfRange(2, p.size)
             val ecu = msg.ecuAddress
             when (localPid and 0xFF) {
+                // Require the complete RPM field as well as coolant, even if optional trailing sensors are absent.
+                0x00 -> if (data.size >= 22) decodeKwpBlock00(data, ecu, timestampMs, out)
                 0x01 -> decodeConsolidatedBlock01(data, ecu, timestampMs, out)
                 0x03 -> decodeBlock03(data, ecu, timestampMs, out)
                 0x04 -> decodeBlock04(data, ecu, timestampMs, out)
@@ -143,6 +146,35 @@ object JobdMode21Engine {
             }
         }
         return out
+    }
+
+    private fun decodeKwpBlock00(
+        d: ByteArray,
+        ecu: String,
+        ts: Long,
+        out: MutableList<DecodedPidReading>
+    ) {
+        // Unified Suzuki / KWP2000 local data block (response 61 00 + payload).
+        if (d.size > 13) out += DecodedPidReading(0x04, ecu, u8(d, 13) * 100.0 / 255.0, UnitKind.PERCENT, ts)
+        if (d.size > 14) out += DecodedPidReading(0x05, ecu, u8(d, 14) - 40.0, UnitKind.TEMP_C, ts)
+        if (d.size > 15) out += DecodedPidReading(0x06, ecu, (u8(d, 15) - 128.0) * 100.0 / 128.0, UnitKind.PERCENT, ts)
+        if (d.size > 16) out += DecodedPidReading(0x07, ecu, (u8(d, 16) - 128.0) * 100.0 / 128.0, UnitKind.PERCENT, ts)
+        if (d.size > 19) out += DecodedPidReading(0x0B, ecu, u8(d, 19).toDouble(), UnitKind.PRESSURE_KPA, ts)
+        if (d.size > 21) {
+            val rpmRaw = (u8(d, 20) shl 8) or u8(d, 21)
+            out += DecodedPidReading(0x0C, ecu, rpmRaw / 4.0, UnitKind.RPM, ts)
+        }
+        if (d.size > 22) out += DecodedPidReading(0x0D, ecu, u8(d, 22).toDouble(), UnitKind.SPEED_KMH, ts)
+        if (d.size > 23) out += DecodedPidReading(0x0E, ecu, u8(d, 23).toDouble() - 64.0, UnitKind.TIMING_DEG, ts)
+        if (d.size > 24) out += DecodedPidReading(0x0F, ecu, u8(d, 24) - 40.0, UnitKind.TEMP_C, ts)
+        if (d.size > 26) {
+            val mafRaw = (u8(d, 25) shl 8) or u8(d, 26)
+            out += DecodedPidReading(0x10, ecu, mafRaw / 100.0, UnitKind.MAF_GS, ts)
+        }
+        if (d.size > 27) out += DecodedPidReading(0x11, ecu, u8(d, 27) * 100.0 / 255.0, UnitKind.PERCENT, ts)
+        if (d.size > 29) out += DecodedPidReading(0x14, ecu, u8(d, 29) * 0.005, UnitKind.VOLTAGE, ts)
+        if (d.size > 41) out += DecodedPidReading(0x33, ecu, u8(d, 41) * 0.5, UnitKind.PRESSURE_KPA, ts)
+        if (d.size > 49) out += DecodedPidReading(0x42, ecu, u8(d, 49) * 0.0784, UnitKind.VOLTAGE, ts)
     }
 
     private fun decodeConsolidatedBlock01(

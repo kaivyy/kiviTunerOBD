@@ -12,12 +12,15 @@ import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Pure-Kotlin connection lifecycle coordinator managing transport opening, ELM327 initialization,
@@ -25,7 +28,7 @@ import kotlinx.coroutines.sync.withLock
  */
 class ConnectionCoordinator(
     private val transportFactory: (ConnectionTarget) -> ObdTransport,
-    private val postResetDelayMs: Long = 200L
+    private val postResetDelayMs: Long = 600L
 ) {
     private val lifecycleMutex = Mutex()
 
@@ -78,6 +81,7 @@ class ConnectionCoordinator(
     }
 
     suspend fun disconnect() {
+        intentionalDisconnect = true
         lifecycleMutex.withLock {
             intentionalDisconnect = true
             teardownActiveTransport()
@@ -91,8 +95,12 @@ class ConnectionCoordinator(
 
     suspend fun reconnectIfAllowed(
         maxAttempts: Int = 2,
-        baseDelayMs: Long = 500L
+        baseDelayMs: Long = 500L,
+        expectedSession: Elm327Session? = null
     ): ObdOutcome<AdapterInitReport> = lifecycleMutex.withLock {
+        if (expectedSession != null && _activeSession.value !== expectedSession) {
+            return@withLock ObdOutcome.TransportFailure("Reconnect skipped: the adapter session has changed.")
+        }
         val target = lastTarget
         if (intentionalDisconnect || target == null) {
             return@withLock ObdOutcome.TransportFailure("Reconnect skipped: no active target or user disconnected.")
@@ -100,12 +108,8 @@ class ConnectionCoordinator(
         var lastOutcome: ObdOutcome<AdapterInitReport> =
             ObdOutcome.TransportFailure("Reconnect did not execute")
         for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
-            if (intentionalDisconnect) {
-                return@withLock ObdOutcome.TransportFailure("Reconnect cancelled by user.")
-            }
-            if (attempt > 1) {
-                delay(baseDelayMs * attempt)
-            }
+            if (attempt > 1) delay(baseDelayMs * attempt)
+            if (intentionalDisconnect) return@withLock ObdOutcome.TransportFailure("Reconnect cancelled by user.")
             val result = connectInternal(target, lastProtocol, lastVehicleProfile, lastCustomInitCommands)
             if (result is ObdOutcome.Success) {
                 return@withLock result
@@ -118,16 +122,7 @@ class ConnectionCoordinator(
     suspend fun runCapabilityCheck(): ObdOutcome<AdapterCapabilityReport> {
         val session = _activeSession.value
             ?: return ObdOutcome.TransportFailure("No active adapter session.")
-        val protoCode = _initReport.value?.protocol?.code ?: lastVehicleProfile.defaultAtProtocolCode
-        val extraRestores = _initReport.value?.negotiatedInitCommands?.takeIf { it.isNotEmpty() }
-            ?: (lastVehicleProfile.defaultElmInitCommands() + lastCustomInitCommands).distinct()
-        val outcome = session.withPollingSuspended {
-            AdapterCapabilityVerifier(
-                session = session,
-                restoreProtocolCode = protoCode,
-                restoreExtraCommands = extraRestores
-            ).verify()
-        }
+        val outcome = session.withPollingSuspended { AdapterCapabilityVerifier(session).verify() }
         if (outcome is ObdOutcome.Success) {
             _capabilityReport.value = outcome.value
         }
@@ -158,81 +153,91 @@ class ConnectionCoordinator(
         _isSimulatedSession.value = target is ConnectionTarget.Simulator
         _connectionState.value = ConnectionState.Connecting(target.label)
 
-        val transport = transportFactory(target)
-        val generation = transport.generationId
-        activeTransport = transport
-
-        try {
-            transport.open()
+        val transport = try {
+            transportFactory(target)
         } catch (e: CancellationException) {
-            runCatching { transport.close() }
             throw e
-        } catch (t: Throwable) {
-            runCatching { transport.close() }
-            if (activeTransport?.generationId == generation) {
-                _connectionState.value = ConnectionState.Error(t.message ?: "Failed to open transport")
-            }
-            return ObdOutcome.TransportFailure(t.message ?: "Transport open failed", t)
+        } catch (e: Exception) {
+            val reason = e.message ?: "Unable to create adapter transport."
+            _connectionState.value = ConnectionState.Error(reason)
+            return ObdOutcome.TransportFailure(reason, e)
         }
-
-        val session = Elm327Session(transport)
-        _activeSession.value = session
+        activeTransport = transport
+        val session = Elm327Session(transport, resyncTimeoutMs = 3_500L)
         val initializer = Elm327Initializer(
             session = session,
             config = ElmInitConfig(
                 preferredProtocol = preferredProtocol,
                 postResetDelayMs = postResetDelayMs,
-                enableProtocolScanFallback = (
-                    vehicleProfile == VehicleProtocolProfile.OBD2_AUTO &&
-                        preferredProtocol == ObdProtocol.AUTO
-                    ),
+                enableProtocolScanFallback = vehicleProfile == VehicleProtocolProfile.OBD2_AUTO &&
+                    preferredProtocol == ObdProtocol.AUTO,
                 vehicleProfile = vehicleProfile,
                 customInitCommands = customInitCommands
             )
         )
 
-        val outcome = initializer.initialize(target.label) { state ->
-            if (activeTransport?.generationId == generation && state !is ConnectionState.SessionReady) {
-                _connectionState.value = state
-            }
+        val outcome = try {
+            withTimeoutOrNull(CONNECTION_TIMEOUT_MS) {
+                transport.open()
+                initializer.initialize(target.label) { state ->
+                    if (state !is ConnectionState.SessionReady) _connectionState.value = state
+                }
+            } ?: ObdOutcome.TransportFailure("Adapter initialization exceeded the connection timeout.")
+        } catch (e: CancellationException) {
+            teardownActiveTransport()
+            _connectionState.value = ConnectionState.Disconnected
+            throw e
+        } catch (e: Exception) {
+            ObdOutcome.TransportFailure(e.message ?: "Transport setup failed.", e)
         }
         _commandTraces.value = session.recentTraces()
 
-        return when (outcome) {
-            is ObdOutcome.Success -> {
-                if (activeTransport?.generationId == generation) {
-                    _initReport.value = outcome.value
-                    _connectionState.value = ConnectionState.SessionReady(
-                        protocolName = outcome.value.protocolDescription ?: outcome.value.protocol.displayName,
-                        ecuCount = outcome.value.respondingEcus.size
-                    )
-                }
-                outcome
-            }
-            else -> {
-                _connectionState.value = ConnectionState.Error(describeOutcomeError(outcome))
-                runCatching { transport.close() }
-                if (activeTransport?.generationId == generation) {
-                    activeTransport = null
-                    _activeSession.value = null
-                }
-                outcome
-            }
+        if (outcome is ObdOutcome.Success && !intentionalDisconnect && transport.isOpen) {
+            _initReport.value = outcome.value
+            _activeSession.value = session
+            _connectionState.value = ConnectionState.SessionReady(
+                protocolName = outcome.value.protocolDescription ?: outcome.value.protocol.displayName,
+                ecuCount = outcome.value.respondingEcus.size
+            )
+            return outcome
         }
+        teardownActiveTransport()
+        if (intentionalDisconnect) return ObdOutcome.TransportFailure("Connection cancelled by user.")
+        val failure = if (outcome is ObdOutcome.Success) {
+            ObdOutcome.TransportFailure("Adapter disconnected before initialization finished.")
+        } else {
+            outcome
+        }
+        _connectionState.value = ConnectionState.Error(describeOutcomeError(failure))
+        return failure
     }
 
     private suspend fun teardownActiveTransport() {
         val current = activeTransport
         activeTransport = null
         _activeSession.value = null
-        if (current != null) {
-            runCatching { current.close() }
-        }
+        if (current != null) withContext(NonCancellable) { runCatching { current.close() } }
+    }
+
+    private companion object {
+        const val CONNECTION_TIMEOUT_MS = 150_000L
     }
 
     private fun describeOutcomeError(outcome: ObdOutcome<*>): String = when (outcome) {
-        is ObdOutcome.NoData -> "Vehicle ECU did not respond (NO DATA)."
-        is ObdOutcome.VehicleUnreachable -> "Unable to connect to vehicle bus."
+        is ObdOutcome.NoData -> {
+            val hint = outcome.rawResponse.lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.isNotBlank() && !it.equals("NO DATA", ignoreCase = true) }
+                ?.take(220)
+            if (hint != null) "Vehicle ECU did not respond (NO DATA). $hint" else "Vehicle ECU did not respond (NO DATA)."
+        }
+        is ObdOutcome.VehicleUnreachable -> {
+            val hint = outcome.rawResponse.lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.isNotBlank() }
+                ?.take(220)
+            if (hint != null) "Unable to connect to vehicle bus. $hint" else "Unable to connect to vehicle bus."
+        }
         is ObdOutcome.AdapterError -> "Adapter error: ${outcome.token}"
         is ObdOutcome.NegativeResponse -> if (outcome.serviceId == 0x01 && (outcome.nrc == 0x11 || outcome.nrc == 0x12)) {
             "ECU rejected Mode 01 (${outcome.description}). For Suzuki/Toyota/Daihatsu K-Line vehicles, select the matching JOBD profile in Settings."

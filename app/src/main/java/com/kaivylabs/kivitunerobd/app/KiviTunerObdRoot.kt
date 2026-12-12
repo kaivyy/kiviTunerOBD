@@ -116,6 +116,8 @@ fun KiviTunerObdRoot(
     val activeVehicle = vehicles.firstOrNull { it.id == activeVehicleId }
     val appLanguage by container.appLanguage.collectAsStateWithLifecycle()
     val activeProfile by container.activeProfile.collectAsStateWithLifecycle()
+    val initReport by container.connectionCoordinator.initReport.collectAsStateWithLifecycle()
+    val diagnosticProfile = initReport?.vehicleProfile ?: activeProfile
     val customInitString by container.customInitString.collectAsStateWithLifecycle()
     val customProfiles by container.customProfiles.collectAsStateWithLifecycle()
     val activeCustomProfileId by container.activeCustomProfileId.collectAsStateWithLifecycle()
@@ -131,6 +133,8 @@ fun KiviTunerObdRoot(
     var showDtcClearDialogFromSubpage by remember { mutableStateOf(false) }
     var liveViewMode by remember { mutableStateOf(LiveDataViewMode.LIST) }
     var liveUseBarGauge by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initReport) { showDtcClearDialogFromSubpage = false }
 
     LaunchedEffect(currentRoute) {
         val pollingScope = when (currentRoute) {
@@ -252,7 +256,7 @@ fun KiviTunerObdRoot(
                             savedSessionCount = savedSessions.size,
                             isSimulated = isSimulated,
                             activeVehicle = activeVehicle,
-                            activeProfile = activeProfile,
+                            activeProfile = diagnosticProfile,
                             unitPreferences = userPreferences.units,
                             widthTier = widthTier,
                             onOpenDtcScan = { openSubroute(AppRoutes.DIAGNOSTICS_DTC) },
@@ -407,7 +411,7 @@ fun KiviTunerObdRoot(
                         onDismissError = { container.clearDiagnosticError() },
                         onOpenAdapterSettings = { navigateToTab(AppDestination.SETTINGS) },
                         onBack = { popSubroute(AppRoutes.DIAGNOSTICS_DTC) },
-                        activeProfile = activeProfile
+                        activeProfile = diagnosticProfile
                     )
                 }
                 composable(AppRoutes.DIAGNOSTICS_TCM) {
@@ -757,7 +761,7 @@ fun KiviTunerObdRoot(
             textContentColor = colors.textSecondary,
             title = { Text(kiviText("Clear Trouble Codes?", "Hapus Kode Kerusakan?"), style = KiviTypography.sectionTitle) },
             text = {
-                val clearLabel = activeProfile.clearDtcModeLabel()
+                val clearLabel = diagnosticProfile.clearDtcModeLabel()
                 Text(
                     kiviText(
                         "Sending $clearLabel erases stored and pending trouble codes, clears Freeze Frame data, and resets emission readiness monitors. Permanent DTCs (Mode 0A) remain until drive cycles complete.",

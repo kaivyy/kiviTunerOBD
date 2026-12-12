@@ -16,6 +16,27 @@ import org.junit.Test
 class ConnectionCoordinatorTest {
 
     @Test
+    fun stale_polling_callback_leaves_new_connection_open() = runBlocking {
+        var opened = 0
+        val target = ConnectionTarget.Simulator(SimulatorProfile.CAN11_DUAL_ECU)
+        val coordinator = ConnectionCoordinator(
+            transportFactory = {
+                opened++
+                SimulatedElmTransport(SimulatorProfile.CAN11_DUAL_ECU)
+            },
+            postResetDelayMs = 0L
+        )
+        assertTrue(coordinator.connect(target) is ObdOutcome.Success)
+        val oldSession = checkNotNull(coordinator.activeSession.value)
+        assertTrue(coordinator.connect(target) is ObdOutcome.Success)
+        val newSession = coordinator.activeSession.value
+        assertTrue(coordinator.reconnectIfAllowed(expectedSession = oldSession) is ObdOutcome.TransportFailure)
+        assertEquals(2, opened)
+        assertTrue(newSession === coordinator.activeSession.value)
+        coordinator.disconnect()
+    }
+
+    @Test
     fun connects_runs_capability_check_executes_command_and_disconnects_cleanly() = runBlocking {
         val coordinator = ConnectionCoordinator(
             transportFactory = { target ->

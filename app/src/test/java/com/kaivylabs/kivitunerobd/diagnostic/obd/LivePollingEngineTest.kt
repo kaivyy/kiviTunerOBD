@@ -222,9 +222,16 @@ class LivePollingEngineTest {
                 cmdsSeen += cmd
                 val reply = when (cmd) {
                     "ATRV" -> "13.9V\r>"
+                    "ATPC" -> "?\r>"
+                    "ATSP3" -> "\r>"
+                    "ATDPN" -> "3\r>"
                     "010C" -> {
                         rpmCallCount++
-                        if (rpmCallCount <= 4) "BUS BUSY\r>" else "48 6B 10 41 0C 0B B8 D3\r>"
+                        when (rpmCallCount) {
+                            1 -> "BUS ERROR\r>"
+                            in 2..4 -> "BUS BUSY\r>"
+                            else -> "48 6B 10 41 0C 0B B8 D3\r>"
+                        }
                     }
                     "0100" -> "48 6B 10 41 00 88 00 00 00 8C\r>"
                     else -> "NO DATA\r>"
@@ -244,7 +251,8 @@ class LivePollingEngineTest {
             store = store,
             supportsMultiPid = false,
             atrvIntervalMs = 60_000L,
-            clockMs = { fakeClock.addAndGet(1_200L) }
+            clockMs = { fakeClock.addAndGet(1_200L) },
+            monotonicClockMs = { fakeClock.addAndGet(1_200L) }
         )
         engine.setScope(PollingScope.LIVE_DATA)
         engine.start(this)
@@ -256,6 +264,7 @@ class LivePollingEngineTest {
             if (0x0C in snap.latestReadings) break
         }
         assertTrue(rpmCallCount >= 5)
+        assertTrue(cmdsSeen.containsAll(listOf("ATPC", "ATSP3", "ATDPN")))
         assertTrue(0x0C !in snap.droppedUnsupportedPids)
         assertEquals(750.0, snap.latestReadings[0x0C]?.value ?: -1.0, 0.01)
 

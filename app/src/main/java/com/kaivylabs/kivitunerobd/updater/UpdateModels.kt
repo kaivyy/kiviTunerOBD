@@ -93,9 +93,24 @@ enum class UpdateErrorReason {
     RATE_LIMITED,
     NO_SIGNED_APK,
     CHECKSUM_MISMATCH,
+    INVALID_APK,
     NETWORK_ERROR,
     STORAGE_ERROR,
     INSTALL_LAUNCH_FAILED
+}
+
+internal class InvalidUpdateApkException(message: String) : IllegalStateException(message)
+
+internal data class UpdateSigningIdentity(
+    val current: Set<String>,
+    val history: Set<String> = emptySet()
+) {
+    fun acceptsUpdateFrom(installed: UpdateSigningIdentity): Boolean {
+        if (current.isEmpty() || installed.current.isEmpty()) return false
+        if (current == installed.current) return true
+        // Accept a forward rotation only when the archive proves its lineage to the installed signer.
+        return current.size == 1 && installed.current.size == 1 && installed.current.single() in history
+    }
 }
 
 sealed interface UpdatePhase {

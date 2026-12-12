@@ -9,7 +9,8 @@ enum class WireFraming {
     ISO_TP_CAN29,
     LEGACY_HEADER,
     HEADERLESS_MULTIFRAME,
-    BARE
+    BARE,
+    DOIP
 }
 
 data class EcuMessage(
@@ -72,6 +73,18 @@ object IsoTpReassembler {
         for (rawLine in lines) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
+
+            // The DoIP bridge supplies a complete UDS payload with its original logical address.
+            if (trimmed.startsWith("DOIP ")) {
+                val parts = trimmed.split(' ', limit = 3)
+                if (parts.size == 3 && parts[1].length == 4 && evenHexRegex.matches(parts[1])) {
+                    val payload = parseCompactHexBytes(parts[2])
+                    if (!payload.isNullOrEmpty()) {
+                        completed += EcuMessage(parts[1].uppercase(), payload.toByteArrayFromInts(), WireFraming.DOIP)
+                    }
+                }
+                continue
+            }
 
             // Check headerless numbered ISO-TP multi-frame (`0: ...`, `1: ...`, ..., `F: ...`).
             val indexedMatch = indexedPrefixRegex.matchEntire(trimmed)
@@ -170,16 +183,14 @@ object IsoTpReassembler {
                     isValidLegacyChecksum(bareBytes)
                 ) {
                     val ecu = bareBytes[2].toHex2()
-                    val hasKwpLenByte = b1 in 0xF0..0xF9 &&
-                        (b0 == 0x80 || b0 == 0xC0) &&
-                        bareBytes.size >= 6 &&
-                        bareBytes[3] > 0 &&
-                        4 + bareBytes[3] <= bareBytes.size - 1
-                    val payload = if (hasKwpLenByte) {
-                        bareBytes.subList(4, 4 + bareBytes[3]).toByteArrayFromInts()
-                    } else {
-                        bareBytes.subList(3, bareBytes.size - 1).toByteArrayFromInts()
+                    val addressedKwp = b1 in 0xF0..0xF9 && (b0 and 0x80) != 0
+                    val inlineLength = b0 and 0x3F
+                    val payloadStart = if (addressedKwp && inlineLength == 0) 4 else 3
+                    if (addressedKwp) {
+                        val declared = if (inlineLength == 0) bareBytes[3] else inlineLength
+                        if (declared == 0 || payloadStart + declared + 1 != bareBytes.size) continue
                     }
+                    val payload = bareBytes.subList(payloadStart, bareBytes.size - 1).toByteArrayFromInts()
                     completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
                     continue
                 }
@@ -245,12 +256,13 @@ object IsoTpReassembler {
         }
 
         if (headerlessBuffer.isNotEmpty()) {
-            val expected = headerlessPendingLen?.coerceAtMost(headerlessBuffer.size) ?: headerlessBuffer.size
+            val declaredLength = headerlessPendingLen
+            val expected = declaredLength?.coerceAtMost(headerlessBuffer.size) ?: headerlessBuffer.size
             completed += EcuMessage(
                 ecuAddress = "DEFAULT",
                 payload = headerlessBuffer.take(expected).toByteArrayFromInts(),
                 framing = WireFraming.HEADERLESS_MULTIFRAME,
-                sequenceError = headerlessSeqError
+                sequenceError = headerlessSeqError || (declaredLength != null && declaredLength > headerlessBuffer.size)
             )
         }
 
@@ -271,6 +283,11 @@ object IsoTpReassembler {
         return orderPrimaryEcuFirst(completed)
     }
 
+    fun parseCompleteMessages(
+        lines: List<String>,
+        protocolFamily: ProtocolFamily = ProtocolFamily.UNKNOWN
+    ): List<EcuMessage> = parseAndReassemble(lines, protocolFamily).filterNot { it.sequenceError }
+
     fun extractNegativeResponse(
         messages: List<EcuMessage>,
         requestedService: Int
@@ -278,6 +295,7 @@ object IsoTpReassembler {
         val targetSid = requestedService and 0xFF
         var pendingNrc: ObdOutcome.NegativeResponse? = null
         for (msg in messages) {
+            if (msg.sequenceError) continue
             val p = msg.payload
             if (p.size >= 3 && (p[0].toInt() and 0xFF) == 0x7F && (p[1].toInt() and 0xFF) == targetSid) {
                 val nrc = p[2].toInt() and 0xFF

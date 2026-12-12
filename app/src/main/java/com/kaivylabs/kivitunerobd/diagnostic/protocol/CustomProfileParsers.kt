@@ -9,6 +9,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.abs
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
+import org.xml.sax.SAXException
 
 data class CustomSignalDef(
     val pidId: Int,
@@ -104,7 +105,7 @@ object BitSignalExtractor {
     ): Double? {
         if (bitLength <= 0 || bitLength > 32 || bitOffset < 0) return null
         val totalBits = bytes.size * 8
-        if (bitOffset + bitLength > totalBits) return null
+        if (bitOffset > totalBits - bitLength) return null
 
         var raw = 0L
         if (littleEndian && bitLength % 8 == 0 && bitOffset % 8 == 0) {
@@ -298,6 +299,19 @@ internal class MinimalJsonReader(private val input: String) {
 object ObdbSignalSetParser {
     const val MAX_INPUT_BYTES = 512 * 1024
     const val MAX_SIGNALS = 64
+    private const val MAX_SIGNAL_BITS = 65_536 * 8
+    private val strictHex = Regex("^[0-9A-F]+$")
+
+    fun isReadOnlyCommand(commandHex: String): Boolean {
+        if (commandHex.length !in 2..6 || !strictHex.matches(commandHex)) return false
+        return when (commandHex.take(2)) {
+            "01", "05", "09", "21" -> commandHex.length == 4
+            "02", "22" -> commandHex.length == 6
+            "03", "07", "0A", "13" -> commandHex.length == 2
+            "06" -> commandHex.length == 2 || commandHex.length == 4
+            else -> false
+        }
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun parse(rawJson: String, fallbackName: String = "Imported OBDb"): Result<ObdbProfile> {
@@ -317,12 +331,17 @@ object ObdbSignalSetParser {
             for (item in commandsRaw) {
                 if (totalSignals >= MAX_SIGNALS) break
                 val cmdObj = item as? Map<String, Any?> ?: continue
-                val cmdHex = resolveCommandHex(cmdObj["cmd"]) ?: continue
-                val headerHex = (cmdObj["hdr"] as? String)
-                    ?.trim()
-                    ?.uppercase()
-                    ?.replace(Regex("[^0-9A-F]"), "")
-                    ?.takeIf { it.isNotEmpty() }
+                val cmdHex = resolveCommandHex(cmdObj["cmd"]) ?: error("Invalid OBDb diagnostic request format.")
+                require(isReadOnlyCommand(cmdHex)) { "OBDb definitions may contain only supported read requests." }
+                val headerHex = (cmdObj["hdr"] as? String)?.let { raw ->
+                    val cleaned = normalizeHex(raw) ?: error("Invalid OBDb request header.")
+                    val address = cleaned.toIntOrNull(16) ?: error("Invalid OBDb request header.")
+                    require(
+                        (cleaned.length == 3 && address <= 0x7FF) || cleaned.length == 6 ||
+                            (cleaned.length == 8 && address <= 0x1FFFFFFF)
+                    ) { "Invalid OBDb request header." }
+                    cleaned
+                }
 
                 val sigsRaw = cmdObj["signals"] as? List<*> ?: continue
                 val parsedSignals = mutableListOf<CustomSignalDef>()
@@ -334,7 +353,10 @@ object ObdbSignalSetParser {
                         ?: (sig["id"] as? String)?.trim()
                         ?: continue
                     val bitOffset = ((fmt["bix"] as? Number) ?: (fmt["bit"] as? Number))?.toInt() ?: 0
-                    val bitLength = (fmt["len"] as? Number)?.toInt()?.coerceIn(1, 32) ?: 8
+                    val bitLength = (fmt["len"] as? Number)?.toInt() ?: 8
+                    require(bitLength in 1..32 && bitOffset in 0..(MAX_SIGNAL_BITS - bitLength)) {
+                        "OBDb signal offset or length is out of range."
+                    }
                     val mul = (fmt["mul"] as? Number)?.toDouble() ?: 1.0
                     val div = (fmt["div"] as? Number)?.toDouble()?.takeIf { it != 0.0 } ?: 1.0
                     val add = (fmt["add"] as? Number)?.toDouble() ?: 0.0
@@ -395,49 +417,34 @@ object ObdbSignalSetParser {
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun resolveCommandHex(rawCmd: Any?): String? {
         return when (rawCmd) {
-            is String -> {
-                val cleaned = rawCmd.trim().uppercase().replace(Regex("[^0-9A-F]"), "")
-                cleaned.takeIf { it.length in 2..16 && it.length % 2 == 0 }
-            }
+            is String -> normalizeHex(rawCmd)
             is Map<*, *> -> {
-                val obj = rawCmd as Map<String, Any?>
-                val twoHexKeyRegex = Regex("^[0-9A-F]{2}$")
-                val cleanEntries = obj.entries.map { (k, v) ->
-                    val kClean = k.trim().uppercase().replace(Regex("[^0-9A-F]"), "")
-                    val vClean = v?.toString()?.trim()?.uppercase()?.replace(Regex("[^0-9A-F]"), "").orEmpty()
-                    Triple(k.trim().lowercase(), kClean, vClean)
+                val fields = rawCmd.entries.map { (key, value) ->
+                    val name = (key as? String)?.trim()?.lowercase() ?: return null
+                    val part = value as? String ?: return null
+                    val hex = if (part.isBlank()) "" else normalizeHex(part) ?: return null
+                    name to if (hex.length % 2 == 1) "0$hex" else hex
                 }
-                val sb = StringBuilder()
-                val hexKeyEntry = cleanEntries.firstOrNull { (_, kClean, vClean) ->
-                    twoHexKeyRegex.matches(kClean) && vClean.isNotEmpty()
+                val single = fields.singleOrNull()
+                if (single != null && single.first.length == 2) {
+                    val service = normalizeHex(single.first)
+                    if (service != null) return service + single.second
                 }
-                if (hexKeyEntry != null) {
-                    val vPadded = if (hexKeyEntry.third.length % 2 == 1) "0${hexKeyEntry.third}" else hexKeyEntry.third
-                    sb.append(hexKeyEntry.second).append(vPadded)
-                } else {
-                    val ordered = cleanEntries.sortedBy { (rawKey, _, _) ->
-                        when (rawKey) {
-                            "sid", "mode", "service" -> 0
-                            "pid", "did", "id", "sub", "param" -> 1
-                            else -> 2
-                        }
-                    }
-                    ordered.forEach { (_, _, vClean) ->
-                        if (vClean.isNotEmpty()) {
-                            val padded = if (vClean.length % 2 == 1) "0$vClean" else vClean
-                            sb.append(padded)
-                        }
-                    }
-                }
-                val joined = sb.toString()
-                joined.takeIf { it.length in 4..16 && it.length % 2 == 0 }
+                val serviceFields = fields.filter { it.first in setOf("sid", "mode", "service") }
+                val service = serviceFields.singleOrNull()?.second?.takeIf { it.length == 2 } ?: return null
+                val parameters = fields.filter { it.first in setOf("pid", "did", "id", "sub", "param") }
+                if (parameters.size + 1 != fields.size) return null
+                service + parameters.joinToString("") { it.second }
             }
             else -> null
         }
     }
+
+    private fun normalizeHex(input: String): String? = input.trim().uppercase().removePrefix("0X")
+        .filterNot { it == ' ' || it == '\t' }
+        .takeIf { strictHex.matches(it) }
 }
 
 object AdxDefinitionParser {
@@ -449,6 +456,7 @@ object AdxDefinitionParser {
             return Result.failure(IllegalArgumentException("ADX XML exceeds 512 KB limit."))
         }
         return runCatching {
+            require(!rawXml.contains("<!DOCTYPE", ignoreCase = true)) { "ADX XML must not contain a document type." }
             val factory = DocumentBuilderFactory.newInstance()
             runCatching { factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
             runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
@@ -456,7 +464,9 @@ object AdxDefinitionParser {
             runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
             factory.isExpandEntityReferences = false
 
-            val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(rawXml)))
+            val builder = factory.newDocumentBuilder()
+            builder.setEntityResolver { _, _ -> throw SAXException("External entities are not supported in ADX XML.") }
+            val doc = builder.parse(InputSource(StringReader(rawXml)))
             val root = doc.documentElement
 
             val title = firstChildText(root, "title")
@@ -464,19 +474,18 @@ object AdxDefinitionParser {
                 ?: fallbackName
             val baudRate = firstDescendantText(doc, "baud")?.toIntOrNull()?.coerceIn(160, 115200) ?: 8192
 
-            var requestBytes = byteArrayOf(0xF4.toByte(), 0x57.toByte(), 0x01.toByte(), 0x00.toByte(), 0xB4.toByte())
-            var ecmAddress = 0xF4
+            var requestBytes = GmAldlProtocol.buildMode1Request()
             val sendCmds = doc.getElementsByTagName("ADXSENDCOMMAND")
             for (i in 0 until sendCmds.length) {
                 val el = sendCmds.item(i) as? Element ?: continue
                 val hexText = firstChildText(el, "packetdata") ?: continue
                 val parsed = hexText.trim().split(Regex("[\\s,]+"))
-                    .mapNotNull { it.removePrefix("0x").removePrefix("0X").toIntOrNull(16) }
-                if (parsed.size >= 4) {
-                    requestBytes = parsed.map { it.toByte() }.toByteArray()
-                    ecmAddress = parsed[0]
-                    break
-                }
+                    .map { token ->
+                        token.removePrefix("0x").removePrefix("0X").toIntOrNull(16)?.takeIf { it in 0..0xFF }
+                            ?: error("Invalid byte in ADX request packet.")
+                    }.map { it.toByte() }.toByteArray()
+                require(isReadOnlyRequest(parsed)) { "ADX definitions may contain only valid ALDL Mode 1 read packets." }
+                if (i == 0) requestBytes = parsed
             }
 
             var payloadOffset = 3
@@ -506,6 +515,9 @@ object AdxDefinitionParser {
                     ?: (firstChildText(el, "datasize")?.toIntOrNull()?.times(8))
                     ?: 8
                 val byteSize = if (sizeBits > 8) 2 else 1
+                require(offset in 0..(expectedFrameLength - payloadOffset - byteSize - 1)) {
+                    "ADX signal offset is outside the packet data."
+                }
                 val signed = firstChildText(el, "signed")?.equals("true", ignoreCase = true) == true ||
                     firstChildText(el, "outputtype")?.equals("3", ignoreCase = true) == true
                 val unit = (firstChildText(el, "units") ?: firstChildText(el, "unit")).orEmpty().trim()
@@ -550,7 +562,7 @@ object AdxDefinitionParser {
             AdxProfile(
                 title = title,
                 baudRate = baudRate,
-                ecmAddress = ecmAddress,
+                ecmAddress = requestBytes[0].toInt() and 0xFF,
                 requestBytes = requestBytes,
                 payloadOffset = payloadOffset,
                 expectedFrameLength = expectedFrameLength,
@@ -559,6 +571,9 @@ object AdxDefinitionParser {
             )
         }
     }
+
+    fun isReadOnlyRequest(packet: ByteArray): Boolean = packet.size == 5 &&
+        packet[1] == 0x57.toByte() && packet[2] == 0x01.toByte() && GmAldlProtocol.verifyChecksum(packet)
 
     internal fun parseEquationScaleOffset(equation: String): Pair<Double, Double> {
         val cleaned = equation.uppercase().replace(" ", "")

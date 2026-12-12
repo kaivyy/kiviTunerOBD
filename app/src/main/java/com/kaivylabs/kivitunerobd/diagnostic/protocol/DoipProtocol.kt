@@ -130,8 +130,10 @@ object DoipProtocol {
     }
 
     /** Returns pair `(routingAccepted, ecuLogicalAddress)` or null if invalid. */
-    fun parseRoutingActivationResponse(frame: DoipFrame): Pair<Boolean, Int>? {
+    fun parseRoutingActivationResponse(frame: DoipFrame, expectedTesterAddress: Int? = null): Pair<Boolean, Int>? {
         if (frame.payloadType != TYPE_ROUTING_ACTIVATION_RESP || frame.payload.size < 9) return null
+        val tester = ((frame.payload[0].toInt() and 0xFF) shl 8) or (frame.payload[1].toInt() and 0xFF)
+        if (expectedTesterAddress != null && tester != expectedTesterAddress) return null
         val ecuAddr = ((frame.payload[2].toInt() and 0xFF) shl 8) or (frame.payload[3].toInt() and 0xFF)
         val code = frame.payload[4].toInt() and 0xFF
         return (code == ROUTING_SUCCESS) to ecuAddr

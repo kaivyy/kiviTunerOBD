@@ -44,8 +44,8 @@ class CsvSessionExporterTest {
         override suspend fun replaceSessionDtcs(sessionId: String, dtcs: List<DtcRecord>) = Unit
         override suspend fun loadSessionDtcs(sessionId: String): List<RecordedDtcEntry> = emptyList()
         override suspend fun insertLiveSamplesBatch(sessionId: String, samples: List<LiveDataSampleRow>) = Unit
-        override suspend fun listSessionPids(sessionId: String): List<Int> =
-            samples.map { it.pid }.distinct().sorted()
+        override suspend fun listSessionSignals(sessionId: String): List<LiveDataSignal> =
+            samples.map { LiveDataSignal(it.pid, it.ecuAddress) }.distinct()
         override suspend fun streamSessionSamples(
             sessionId: String,
             chunkSize: Int,
@@ -120,6 +120,31 @@ class CsvSessionExporterTest {
         assertEquals("", row2[3])
         assertEquals("", row2[4])
         assertTrue(row2[5].startsWith("62.137"))
+    }
+
+    @Test
+    fun `exporter keeps readings from separate ECUs in separate columns`() = runBlocking {
+        val timestamp = 1_700_000_000_000L
+        val samples = listOf(
+            LiveDataSampleRow(timestamp, 0x0C, "7E9", 900.0),
+            LiveDataSampleRow(timestamp + 50, 0x0C, "7E8", 800.0),
+            LiveDataSampleRow(timestamp + 300, 0x0C, "7E9", 1000.0)
+        )
+        val session = DiagnosticSessionSummary(
+            "multi-ecu", null, "ELM", "CAN", false, timestamp,
+            timestamp + 500, null, null, null, null, samples.size
+        )
+        val output = StringBuilder()
+        CsvSessionExporter.export(session, InMemoryCsvRepo(samples), UnitPreferences(), output)
+        val lines = output.toString().lineSequence().take(3).map { it.split(',').drop(3) }.toList()
+        assertEquals(
+            listOf(
+                listOf("010C_RPM [7E8] (RPM)", "010C_RPM [7E9] (RPM)"),
+                listOf("800", "900"),
+                listOf("", "1000")
+            ),
+            lines
+        )
     }
 
     @Test

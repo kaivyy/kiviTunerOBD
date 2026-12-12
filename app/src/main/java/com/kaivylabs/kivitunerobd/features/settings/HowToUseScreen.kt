@@ -324,8 +324,8 @@ internal fun howToUseVehicleGuides(language: AppLanguage): List<VehicleSupportGu
         adapterRequired = localizedText(language, "ELM327 v1.5 (PIC18F25K80 chip required)", "ELM327 v1.5 (Wajib chip PIC18F25K80 asli)"),
         summary = localizedText(
             language,
-            "Avanza, Xenia, Innova, Vios, Rush/Terios, Swift, Jazz, and Livina from early 2000s. Switch Profile to matching JOBD Toyota/Daihatsu/Suzuki/Nissan.",
-            "Untuk Avanza/Xenia generasi awal, Innova, Vios, Terios, Swift, Jazz, dan Nissan lawas. Pindahkan Profil ke preset JOBD yang sesuai agar K-Line dan Mode 21 terbaca."
+            "Gran Max, Avanza, Xenia, Innova, Vios, and Terios use 'JOBD Toyota / Daihatsu K-Line'. For Suzuki APV, Mega Carry, Carry, and Swift with Pin 7 K-Line, select 'JOBD Suzuki K-Line (Mode 21)'.",
+            "Gran Max, Avanza, Xenia, Innova, Vios, dan Terios memakai 'JOBD Toyota / Daihatsu K-Line'. Untuk Suzuki APV, Mega Carry, Carry, dan Swift dengan jalur Pin 7 K-Line, pilih 'JOBD Suzuki K-Line (Mode 21)'."
         )
     ),
     VehicleSupportGuideItem(
@@ -648,13 +648,13 @@ internal fun howToUseTroubleshooting(language: AppLanguage): List<Troubleshootin
         id = "no_data",
         title = localizedText(
             language,
-            "Adapter connects, but shows NO DATA or cannot read ECU",
-            "Adaptor sudah tersambung, tetapi muncul NO DATA / ECU tidak terbaca"
+            "Adapter connects, but shows NO DATA or only battery voltage",
+            "Adaptor tersambung, tetapi muncul NO DATA / hanya terbaca voltase aki"
         ),
         solution = localizedText(
             language,
-            "Switch ignition all the way to ON (dashboard lights on, not ACC). For Indonesian / JDM Japanese cars (~2000-2013), change Settings -> Vehicle & Protocol Profile from Auto to the matching JOBD preset. Use a real ELM327 v1.5 (PIC18F25K80 chip) rather than cheap stripped v2.1 clones.",
-            "Pastikan kunci kontak di posisi ON penuh (lampu indikator nyala, bukan ACC). Untuk mobil Jepang tahun ~2000-2013 (Avanza/Innova/Xenia/Vios/Swift awal), ganti Profil Protokol ke preset JOBD yang cocok. Gunakan ELM327 v1.5 chip PIC18F25K80 dan hindari kloningan murah v2.1."
+            "Switch ignition all the way to ON (dashboard lights on, not ACC). Pick the right JOBD preset in Settings -> Vehicle & Protocol Profile ('JOBD Toyota / Daihatsu K-Line' for Gran Max/Avanza/Xenia, 'JOBD Suzuki K-Line (Mode 21)' for Suzuki Pin 7). Note: if your car only wires legacy Pin 9 SDL (5V Suzuki Data Link) without Pin 7 K-Line, standard ELM327 dongles can only read Pin 16 battery voltage and cannot reach the ECU.",
+            "Pastikan kunci kontak di posisi ON penuh. Pilih profil JOBD yang sesuai ('JOBD Toyota / Daihatsu K-Line' untuk Gran Max/Avanza/Xenia, atau 'JOBD Suzuki K-Line (Mode 21)' untuk Suzuki jalur Pin 7). Catatan: jika soket mobil hanya memakai Pin 9 SDL 5V tanpa Pin 7 K-Line, dongle ELM327 standar secara fisik hanya bisa membaca tegangan aki Pin 16."
         )
     ),
     TroubleshootingGuideItem(
@@ -692,8 +692,8 @@ internal fun howToUseTroubleshooting(language: AppLanguage): List<Troubleshootin
         ),
         solution = localizedText(
             language,
-            "For slower clone adapters, lower Polling Rate to Balanced or Battery Saver and disable Multi-PID Batching in Settings. Pinning only 2-4 sensors in Live Data also makes graphs update much faster. Use Settings -> Storage -> 'Compact & Optimize SQLite' anytime to reclaim disk space.",
-            "Jika adaptor kloningan sering lambat atau putus, ubah Kecepatan Polling ke Seimbang/Hemat Baterai lalu matikan Multi-PID Batching di Pengaturan. Menyematkan 2-4 sensor saja di Live Data juga membuat grafik jauh lebih responsif. Tekan Padatkan SQLite di Pengaturan -> Penyimpanan kapan saja."
+            "kiviTunerOBD gives K-Line adapters 3.5s polling headroom, displays the exact disconnect reason banner across Dashboard/Live Data/Diagnostics, and automatically speeds up single-ECU ATST wait timers with safe fallback. For faster live graphs, use Performance or Balanced polling and pin 2-4 sensors (disable Multi-PID Batching if a clone drops). Use Settings -> Storage -> 'Compact & Optimize SQLite' anytime.",
+            "kiviTunerOBD memberi batas tunggu 3,5 detik pada K-Line, menampilkan pesan penyebab error secara jelas saat putus, dan otomatis menala jeda ATST pada 1 ECU (dengan fallback aman). Untuk respons paling cepat, gunakan preset Frekuensi Tinggi / Seimbang dan sematkan 2-4 sensor saja."
         )
     ),
     TroubleshootingGuideItem(

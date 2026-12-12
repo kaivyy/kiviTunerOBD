@@ -196,23 +196,10 @@ fun BluetoothClassicScreen(
             Text(msg, style = KiviTypography.caption, color = colors.warning)
         }
 
-        if (connectionState != ConnectionState.Disconnected) {
-            if (isConnecting) {
-                Text(
-                    text = kiviText(
-                        "Connecting to ${(connectionState as ConnectionState.Connecting).transportLabel}...",
-                        "Menghubungkan ke ${(connectionState as ConnectionState.Connecting).transportLabel}..."
-                    ),
-                    style = KiviTypography.caption,
-                    color = colors.accentHighlight
-                )
-            }
-            KiviDangerOutlineButton(
-                text = kiviText("Disconnect", "Putuskan"),
-                onClick = onDisconnect,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        ActiveTransportStatusControls(
+            connectionState = connectionState,
+            onDisconnect = onDisconnect
+        )
 
         if (pairedDevices.isNotEmpty()) {
             Text(
@@ -361,23 +348,10 @@ fun BleAdapterScreen(
             Text(msg, style = KiviTypography.caption, color = colors.warning)
         }
 
-        if (connectionState != ConnectionState.Disconnected) {
-            if (isConnecting) {
-                Text(
-                    text = kiviText(
-                        "Connecting to ${(connectionState as ConnectionState.Connecting).transportLabel}...",
-                        "Menghubungkan ke ${(connectionState as ConnectionState.Connecting).transportLabel}..."
-                    ),
-                    style = KiviTypography.caption,
-                    color = colors.accentHighlight
-                )
-            }
-            KiviDangerOutlineButton(
-                text = kiviText("Disconnect", "Putuskan"),
-                onClick = onDisconnect,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        ActiveTransportStatusControls(
+            connectionState = connectionState,
+            onDisconnect = onDisconnect
+        )
 
         if (likelyObd.isNotEmpty()) {
             Text(
@@ -873,8 +847,8 @@ fun ProtocolPickerScreen(
                         onImportCustomFile(fileName, text).onSuccess { rec ->
                             statusMessage = localizedText(
                                 language,
-                                "Imported ${rec.kind} profile: ${rec.name}",
-                                "Berhasil mengimpor profil ${rec.kind}: ${rec.name}"
+                                "Imported ${rec.kind} profile ${rec.name}. Select it to activate.",
+                                "Profil ${rec.kind} ${rec.name} berhasil diimpor. Pilih profil untuk mengaktifkannya."
                             )
                         }.onFailure { err ->
                             statusMessage = localizedText(
@@ -924,8 +898,8 @@ fun ProtocolPickerScreen(
                         .border(1.dp, if (active) colors.accent else colors.border, KiviShapes.Small)
                         .clickable(role = Role.RadioButton) {
                             onSelectVehicleProfile(profile)
-                            val proto = ObdProtocol.fromAtdpn(profile.defaultAtProtocolCode.toString())
-                            onSelect(proto)
+                            // Keep ATSPx in AUTO so Elm327Initializer can run the profile's default protocol & fallbacks cleanly.
+                            onSelect(ObdProtocol.AUTO)
                         }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1162,6 +1136,46 @@ fun ProtocolPickerScreen(
             }
         }
     }
+}
+
+@Composable
+internal fun TransportErrorNotice(connectionState: ConnectionState) {
+    if (connectionState !is ConnectionState.Error) return
+    val colors = KiviTheme.colors
+    Text(
+        text = connectionState.message,
+        style = KiviTypography.caption,
+        color = colors.warning
+    )
+}
+
+@Composable
+internal fun ActiveTransportStatusControls(
+    connectionState: ConnectionState,
+    onDisconnect: () -> Unit
+) {
+    if (connectionState == ConnectionState.Disconnected) return
+    val colors = KiviTheme.colors
+    if (connectionState is ConnectionState.Connecting) {
+        Text(
+            text = kiviText(
+                "Connecting to ${connectionState.transportLabel}...",
+                "Menghubungkan ke ${connectionState.transportLabel}..."
+            ),
+            style = KiviTypography.caption,
+            color = colors.accentHighlight
+        )
+    }
+    TransportErrorNotice(connectionState)
+    KiviDangerOutlineButton(
+        text = if (connectionState is ConnectionState.Error) {
+            kiviText("Clear Error Status", "Reset Status Gagal")
+        } else {
+            kiviText("Disconnect", "Putuskan")
+        },
+        onClick = onDisconnect,
+        modifier = Modifier.fillMaxWidth()
+    )
 }
 
 private fun queryDisplayName(context: android.content.Context, uri: Uri): String? {

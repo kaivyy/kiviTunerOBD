@@ -40,7 +40,7 @@ class WifiTcpTransport(
     private val connectTimeoutMs: Long = 5_000L
 ) : ObdTransport {
 
-    private val _incomingBytes = Channel<ByteArray>(Channel.UNLIMITED)
+    private val _incomingBytes = Channel<ByteArray>(capacity = 32)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
     override val transportType: TransportType = TransportType.WIFI_TCP
     override val capabilities: TransportCapabilities = TransportCapabilities(
@@ -57,6 +57,7 @@ class WifiTcpTransport(
 
     private val writeMutex = Mutex()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var socket: Socket? = null
     private var readerJob: Job? = null
 
@@ -66,34 +67,30 @@ class WifiTcpTransport(
         }
         val (validHost, validPort) = endpoint
 
-        val connectedSocket = withContext(Dispatchers.IO) {
-            val sock = createSocketOnWifiIfAvailable()
-            var timedOut = false
-            val watchdog = ioScope.launch {
-                delay(connectTimeoutMs)
-                timedOut = true
-                runCatching { sock.close() }
-            }
-            try {
-                sock.tcpNoDelay = true
-                sock.keepAlive = true
-                sock.connect(InetSocketAddress(validHost, validPort), connectTimeoutMs.toInt())
-                sock
-            } catch (e: CancellationException) {
-                runCatching { sock.close() }
-                throw e
-            } catch (t: Throwable) {
-                runCatching { sock.close() }
-                if (timedOut) {
-                    throw IOException("Timed out connecting to Wi-Fi adapter at $validHost:$validPort", t)
+        val connectedSocket = try {
+            withContext(Dispatchers.IO) {
+                val candidate = createSocketOnWifiIfAvailable()
+                socket = candidate
+                val watchdog = ioScope.launch {
+                    delay(connectTimeoutMs)
+                    runCatching { candidate.close() }
                 }
-                throw IOException("Failed to connect to $validHost:$validPort: ${t.message}", t)
-            } finally {
-                watchdog.cancel()
+                try {
+                    candidate.tcpNoDelay = true
+                    candidate.keepAlive = true
+                    candidate.connect(InetSocketAddress(validHost, validPort), connectTimeoutMs.toInt())
+                    candidate
+                } finally {
+                    watchdog.cancel()
+                }
             }
+        } catch (e: Exception) {
+            runCatching { socket?.close() }
+            socket = null
+            if (e is CancellationException) throw e
+            throw IOException("Failed to connect to $validHost:$validPort: ${e.message}", e)
         }
 
-        socket = connectedSocket
         isOpen = true
         startReaderLoop(connectedSocket)
     }
@@ -147,7 +144,7 @@ class WifiTcpTransport(
                     val read = input.read(buffer)
                     if (read < 0) break
                     if (read > 0) {
-                        _incomingBytes.trySend(buffer.copyOf(read))
+                        _incomingBytes.send(buffer.copyOf(read))
                     }
                 }
             } catch (_: IOException) {
@@ -155,6 +152,7 @@ class WifiTcpTransport(
             } finally {
                 isOpen = false
                 _incomingBytes.close()
+                runCatching { activeSocket.close() }
             }
         }
     }

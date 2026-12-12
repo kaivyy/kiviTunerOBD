@@ -319,6 +319,29 @@ class MultiVehicleProtocolTest {
     }
 
     @Test
+    fun `imported profile rejects unrecognized requests and offsets outside the signal block`() {
+        fun obdb(command: String, offset: Int = 0) = """{
+            "commands":[{"cmd":"$command","signals":[{"id":"SIGNAL","fmt":{"bix":$offset,"len":8}}]}]
+        }""".trimIndent()
+
+        assertTrue(ObdbSignalSetParser.parse(obdb("220101")).isSuccess)
+        assertTrue(ObdbSignalSetParser.parse(obdb("FF00")).isFailure)
+        assertTrue(ObdbSignalSetParser.parse(obdb("220101", Int.MAX_VALUE)).isFailure)
+    }
+
+    @Test
+    fun `ADX import rejects a read packet with an invalid checksum`() {
+        val definition = """
+            <ADXFORMAT>
+              <ADXSENDCOMMAND><packetdata>F4 57 01 00 00</packetdata></ADXSENDCOMMAND>
+              <ADXVALUE id="RPM"><packetoffset>4</packetoffset><sizeinbits>8</sizeinbits></ADXVALUE>
+            </ADXFORMAT>
+        """.trimIndent()
+
+        assertTrue(AdxDefinitionParser.parse(definition).isFailure)
+    }
+
+    @Test
     fun `clearDtcModeLabel matches each vehicle protocol cleanly`() {
         assertEquals("UDS 0x14", VehicleProtocolProfile.UDS_EV_ZEVON_UDS.clearDtcModeLabel())
         assertEquals("UDS 0x14", VehicleProtocolProfile.DOIP_ETHERNET_UDS.clearDtcModeLabel())

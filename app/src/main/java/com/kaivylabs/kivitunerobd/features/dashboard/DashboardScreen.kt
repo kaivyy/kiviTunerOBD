@@ -34,7 +34,7 @@ import com.kaivylabs.kivitunerobd.core.model.UnitPreferences
 import com.kaivylabs.kivitunerobd.core.model.VehicleProfile
 import com.kaivylabs.kivitunerobd.design.components.ActionSummaryCard
 import com.kaivylabs.kivitunerobd.design.components.CompactBottomMetricCard
-import com.kaivylabs.kivitunerobd.design.components.HonestStatusBanner
+import com.kaivylabs.kivitunerobd.design.components.ConnectionStatusBanner
 import com.kaivylabs.kivitunerobd.design.components.SensorMetricCard
 import com.kaivylabs.kivitunerobd.design.components.TachometerGauge
 import com.kaivylabs.kivitunerobd.design.components.stableNavigationBarsPadding
@@ -148,14 +148,17 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (!connectionState.isSessionActive) {
-            HonestStatusBanner(
-                title = kiviText("Adapter not connected", "Adaptor belum terhubung"),
-                message = kiviText(
-                    "Active profile: ${activeProfile.localizedTitle(language)}. Connect an adapter in Settings or test offline in Connection Diagnostics -> Simulator.",
-                    "Profil aktif: ${activeProfile.localizedTitle(language)}. Hubungkan adaptor di Pengaturan atau uji offline lewat Diagnostik Koneksi -> Simulator."
+            val profileTitle = activeProfile.localizedTitle(language)
+            ConnectionStatusBanner(
+                connectionState = connectionState,
+                disconnectedTitle = kiviText("Adapter not connected", "Adaptor belum terhubung"),
+                disconnectedMessage = kiviText(
+                    "Active profile: $profileTitle. Connect an adapter in Settings or test offline in Connection Diagnostics -> Simulator.",
+                    "Profil aktif: $profileTitle. Hubungkan adaptor di Pengaturan atau uji offline lewat Diagnostik Koneksi -> Simulator."
                 ),
                 actionLabel = kiviText("Open Adapter Settings", "Buka Pengaturan Adaptor"),
-                onAction = onOpenAdapterSettings
+                onAction = onOpenAdapterSettings,
+                activeProfileLabel = profileTitle
             )
         } else if (isSimulated) {
             Box(

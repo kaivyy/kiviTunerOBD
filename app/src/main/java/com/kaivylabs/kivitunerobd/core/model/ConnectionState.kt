@@ -86,9 +86,9 @@ enum class PollingRatePreset(
     val atrvIntervalMs: Long,
     val maxBatchSize: Int
 ) {
-    ECONOMY("Battery Saver", cycleDelayMs = 250L, atrvIntervalMs = 10_000L, maxBatchSize = 2),
-    BALANCED("Balanced", cycleDelayMs = 60L, atrvIntervalMs = 5_000L, maxBatchSize = 4),
-    PERFORMANCE("High Frequency", cycleDelayMs = 15L, atrvIntervalMs = 5_000L, maxBatchSize = 6);
+    ECONOMY("Battery Saver", cycleDelayMs = 160L, atrvIntervalMs = 10_000L, maxBatchSize = 2),
+    BALANCED("Balanced", cycleDelayMs = 20L, atrvIntervalMs = 5_000L, maxBatchSize = 4),
+    PERFORMANCE("High Frequency", cycleDelayMs = 5L, atrvIntervalMs = 5_000L, maxBatchSize = 6);
 
     companion object {
         fun fromKey(raw: String?): PollingRatePreset {

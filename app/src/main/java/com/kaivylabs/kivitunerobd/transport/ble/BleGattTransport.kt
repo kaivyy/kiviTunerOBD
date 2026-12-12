@@ -20,13 +20,11 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -41,7 +39,7 @@ class BleGattTransport(
     private val writeTimeoutMs: Long = 3_000L
 ) : ObdTransport {
 
-    private val _incomingBytes = Channel<ByteArray>(Channel.UNLIMITED)
+    private val _incomingBytes = Channel<ByteArray>(capacity = 128)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
     override val transportType: TransportType = TransportType.BLE
     override val capabilities: TransportCapabilities = TransportCapabilities(
@@ -57,22 +55,22 @@ class BleGattTransport(
     override val generationId: Long = nextGeneration.incrementAndGet()
 
     private val writeMutex = Mutex()
-    private var gatt: BluetoothGatt? = null
-    private var notifyCharacteristic: BluetoothGattCharacteristic? = null
-    private var writeCharacteristic: BluetoothGattCharacteristic? = null
-    private var selectedEndpoints: SelectedGattEndpoints? = null
+    private val lifecycleLock = Any()
+    private var started = false
+    private var closed = false
+    private var currentLink: GattLink? = null
 
-    @Volatile
-    private var effectiveChunkSize: Int = 20
-
-    @Volatile
-    private var connectReadyDeferred: CompletableDeferred<Unit>? = null
-
-    @Volatile
-    private var descriptorWriteDeferred: CompletableDeferred<Int>? = null
-
-    @Volatile
-    private var characteristicWriteDeferred: CompletableDeferred<Int>? = null
+    // All fields other than the deferred signals are accessed under lifecycleLock.
+    private class GattLink {
+        val ready = CompletableDeferred<Unit>()
+        var gatt: BluetoothGatt? = null
+        var notifyCharacteristic: BluetoothGattCharacteristic? = null
+        var writeCharacteristic: BluetoothGattCharacteristic? = null
+        var selectedEndpoints: SelectedGattEndpoints? = null
+        var effectiveChunkSize = 20
+        var writeAck: CompletableDeferred<Int>? = null
+        var failure: Exception? = null
+    }
 
     @SuppressLint("MissingPermission")
     override suspend fun open() {
@@ -86,56 +84,64 @@ class BleGattTransport(
         }
         val device = adapter.getRemoteDevice(deviceAddress)
 
-        var lastError: Throwable? = null
-        for (attempt in 1..2) {
-            val ready = CompletableDeferred<Unit>()
-            connectReadyDeferred = ready
-            val activeGatt = connectSingleAttempt(device, ready)
-            if (activeGatt != null) {
-                gatt = activeGatt
-                isOpen = true
-                return
-            }
-            lastError = IOException("BLE GATT connection attempt $attempt failed")
-            if (attempt < 2) {
-                delay(600L)
-            }
+        synchronized(lifecycleLock) {
+            if (started || closed) throw TransportClosedException("BLE GATT transport cannot be reopened.")
+            started = true
         }
-        throw IOException("Failed to establish BLE GATT link to $deviceAddress", lastError)
+        try {
+            var lastError: Exception? = null
+            for (attempt in 1..2) {
+                val link = GattLink()
+                synchronized(lifecycleLock) {
+                    if (closed) throw TransportClosedException("BLE GATT transport is closed.")
+                    currentLink = link
+                }
+                try {
+                    connectSingleAttempt(device, link)
+                    delay(250L)
+                    synchronized(lifecycleLock) {
+                        if (closed) throw TransportClosedException("BLE GATT transport is closed.")
+                        link.failure?.let { throw it }
+                        isOpen = true
+                    }
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                } finally {
+                    if (!isOpen) discardAttempt(link)
+                }
+                if (attempt < 2) delay(600L)
+            }
+            throw IOException("Failed to establish BLE GATT link to $deviceAddress", lastError)
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun connectSingleAttempt(
         device: BluetoothDevice,
-        ready: CompletableDeferred<Unit>
-    ): BluetoothGatt? {
-        var attemptGatt: BluetoothGatt? = null
+        link: GattLink
+    ) {
+        val ready = link.ready
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    val err = IOException("GATT connection error status=$status")
-                    if (!ready.isCompleted) ready.completeExceptionally(err)
-                    descriptorWriteDeferred?.completeExceptionally(err)
-                    characteristicWriteDeferred?.completeExceptionally(err)
-                    if (isOpen) {
-                        isOpen = false
-                        _incomingBytes.close(TransportClosedException("BLE GATT disconnected (status=$status)", err))
-                    }
-                    runCatching { g.close() }
+                    failLink(link, TransportClosedException("BLE GATT disconnected (status=$status)"))
                     return
                 }
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    g.discoverServices()
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    val err = TransportClosedException("BLE device disconnected")
-                    if (!ready.isCompleted) ready.completeExceptionally(err)
-                    descriptorWriteDeferred?.completeExceptionally(err)
-                    characteristicWriteDeferred?.completeExceptionally(err)
-                    if (isOpen) {
-                        isOpen = false
-                        _incomingBytes.close(err)
+                    synchronized(lifecycleLock) {
+                        if (currentLink !== link || link.failure != null) return
+                        if (!g.discoverServices()) {
+                            ready.completeExceptionally(IOException("BLE service discovery could not start."))
+                        }
                     }
-                    runCatching { g.close() }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    failLink(link, TransportClosedException("BLE device disconnected."))
                 }
             }
 
@@ -173,27 +179,30 @@ class BleGattTransport(
                     return
                 }
 
-                selectedEndpoints = endpoints
-                notifyCharacteristic = rxChar
-                writeCharacteristic = txChar
+                synchronized(lifecycleLock) {
+                    if (currentLink !== link || link.failure != null || ready.isCompleted) return
+                    link.selectedEndpoints = endpoints
+                    link.notifyCharacteristic = rxChar
+                    link.writeCharacteristic = txChar
 
-                g.setCharacteristicNotification(rxChar, true)
-                val cccd = rxChar.getDescriptor(UUID.fromString(BleGattProfile.CCCD_UUID))
-                if (cccd == null) {
-                    runCatching { g.requestMtu(247) }
-                    ready.complete(Unit)
-                    return
-                }
-                val cccdDeferred = CompletableDeferred<Int>()
-                descriptorWriteDeferred = cccdDeferred
-                val enableVal = if (endpoints.useIndication) {
-                    BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-                } else {
-                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                }
-                val started = writeCccdDescriptor(g, cccd, enableVal)
-                if (!started) {
-                    ready.completeExceptionally(IOException("Failed to initiate CCCD notification write."))
+                    if (!g.setCharacteristicNotification(rxChar, true)) {
+                        ready.completeExceptionally(IOException("Failed to enable BLE notifications."))
+                        return
+                    }
+                    val cccd = rxChar.getDescriptor(UUID.fromString(BleGattProfile.CCCD_UUID))
+                    if (cccd == null) {
+                        runCatching { g.requestMtu(247) }
+                        ready.complete(Unit)
+                        return
+                    }
+                    val enableVal = if (endpoints.useIndication) {
+                        BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    } else {
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    }
+                    if (!writeCccdDescriptor(g, cccd, enableVal)) {
+                        ready.completeExceptionally(IOException("Failed to initiate CCCD notification write."))
+                    }
                 }
             }
 
@@ -202,18 +211,25 @@ class BleGattTransport(
                 descriptor: BluetoothGattDescriptor,
                 status: Int
             ) {
-                descriptorWriteDeferred?.complete(status)
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    runCatching { g.requestMtu(247) }
-                    ready.complete(Unit)
-                } else {
-                    ready.completeExceptionally(IOException("CCCD write failed status=$status"))
+                synchronized(lifecycleLock) {
+                    if (currentLink !== link || link.failure != null || ready.isCompleted ||
+                        descriptor.characteristic !== link.notifyCharacteristic ||
+                        !descriptor.uuid.toString().equals(BleGattProfile.CCCD_UUID, ignoreCase = true)
+                    ) return
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        runCatching { g.requestMtu(247) }
+                        ready.complete(Unit)
+                    } else {
+                        ready.completeExceptionally(IOException("CCCD write failed status=$status"))
+                    }
                 }
             }
 
             override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-                if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
-                    effectiveChunkSize = (mtu - 3).coerceIn(20, 244)
+                synchronized(lifecycleLock) {
+                    if (currentLink === link && link.failure == null && status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
+                        link.effectiveChunkSize = (mtu - 3).coerceIn(20, 244)
+                    }
                 }
             }
 
@@ -222,7 +238,11 @@ class BleGattTransport(
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
-                characteristicWriteDeferred?.complete(status)
+                synchronized(lifecycleLock) {
+                    if (currentLink === link && characteristic === link.writeCharacteristic) {
+                        link.writeAck?.complete(status)
+                    }
+                }
             }
 
             override fun onCharacteristicChanged(
@@ -230,9 +250,7 @@ class BleGattTransport(
                 characteristic: BluetoothGattCharacteristic,
                 value: ByteArray
             ) {
-                if (value.isNotEmpty()) {
-                    _incomingBytes.trySend(value.copyOf())
-                }
+                receiveNotification(link, characteristic, value)
             }
 
             @Suppress("DEPRECATION")
@@ -242,77 +260,75 @@ class BleGattTransport(
                 characteristic: BluetoothGattCharacteristic
             ) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                    val data = characteristic.value ?: return
-                    if (data.isNotEmpty()) {
-                        _incomingBytes.trySend(data.copyOf())
-                    }
+                    receiveNotification(link, characteristic, characteristic.value ?: return)
                 }
             }
         }
 
-        return try {
-            attemptGatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
-            if (attemptGatt == null) return null
-            withTimeout(connectTimeoutMs) {
-                ready.await()
+        val gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            ?: throw IOException("Unable to open BLE GATT.")
+        val attached = synchronized(lifecycleLock) {
+            if (currentLink !== link || closed) false else {
+                link.gatt = gatt
+                true
             }
-            attemptGatt
-        } catch (e: TimeoutCancellationException) {
-            runCatching {
-                attemptGatt?.disconnect()
-                attemptGatt?.close()
-            }
-            null
-        } catch (e: CancellationException) {
-            runCatching {
-                attemptGatt?.disconnect()
-                attemptGatt?.close()
-            }
-            throw e
-        } catch (_: Throwable) {
-            runCatching {
-                attemptGatt?.disconnect()
-                attemptGatt?.close()
-            }
-            null
         }
+        if (!attached) {
+            disconnectGatt(gatt)
+            throw TransportClosedException("BLE GATT transport was closed while opening.")
+        }
+        withTimeoutOrNull(connectTimeoutMs) { ready.await() }
+            ?: throw IOException("BLE GATT setup timed out after ${connectTimeoutMs}ms.")
     }
 
     @SuppressLint("MissingPermission")
     override suspend fun write(bytes: ByteArray) {
-        val activeGatt = gatt
-        val txChar = writeCharacteristic
-        val endpoints = selectedEndpoints
-        if (!isOpen || activeGatt == null || txChar == null || endpoints == null) {
-            throw TransportClosedException("BLE GATT transport is closed.")
-        }
-
-        val writeType = if (endpoints.preferWriteNoResponse) {
-            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        } else {
-            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        }
-
-        val chunks = BleGattProfile.chunkPayload(bytes, maxChunkSize = effectiveChunkSize)
         writeMutex.withLock {
+            val link: GattLink
+            val activeGatt: BluetoothGatt
+            val txChar: BluetoothGattCharacteristic
+            val writeType: Int
+            val chunkSize: Int
+            synchronized(lifecycleLock) {
+                link = currentLink?.takeIf { isOpen }
+                    ?: throw TransportClosedException("BLE GATT transport is closed.")
+                activeGatt = checkNotNull(link.gatt)
+                txChar = checkNotNull(link.writeCharacteristic)
+                writeType = if (checkNotNull(link.selectedEndpoints).preferWriteNoResponse) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                } else {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                }
+                chunkSize = link.effectiveChunkSize
+            }
+            val chunks = BleGattProfile.chunkPayload(bytes, maxChunkSize = chunkSize)
             for (chunk in chunks) {
                 var written = false
                 for (busyRetry in 1..5) {
                     val ack = CompletableDeferred<Int>()
-                    characteristicWriteDeferred = ack
                     val status = try {
-                        if (!initiateCharacteristicWrite(activeGatt, txChar, chunk, writeType)) {
+                        val started = synchronized(lifecycleLock) {
+                            if (currentLink !== link || !isOpen) {
+                                throw TransportClosedException("BLE GATT transport closed during write.")
+                            }
+                            link.writeAck = ack
+                            initiateCharacteristicWrite(activeGatt, txChar, chunk, writeType)
+                        }
+                        if (!started) {
                             null
                         } else if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
                             // Some Android BLE stacks skip onCharacteristicWrite callbacks for WNR packets.
                             withTimeoutOrNull(120L) { ack.await() } ?: BluetoothGatt.GATT_SUCCESS
                         } else {
-                            withTimeoutOrNull(writeTimeoutMs) { ack.await() }
-                                ?: throw IOException("BLE characteristic write timed out after ${writeTimeoutMs}ms")
+                            withTimeoutOrNull(writeTimeoutMs) { ack.await() } ?: run {
+                                val error = TransportClosedException("BLE characteristic write timed out after ${writeTimeoutMs}ms.")
+                                failLink(link, error)
+                                throw error
+                            }
                         }
                     } finally {
-                        if (characteristicWriteDeferred === ack) {
-                            characteristicWriteDeferred = null
+                        synchronized(lifecycleLock) {
+                            if (link.writeAck === ack) link.writeAck = null
                         }
                     }
                     if (status != null) {
@@ -333,21 +349,70 @@ class BleGattTransport(
 
     @SuppressLint("MissingPermission")
     override suspend fun close() {
-        isOpen = false
-        effectiveChunkSize = 20
-        val active = gatt
-        gatt = null
-        notifyCharacteristic = null
-        writeCharacteristic = null
-        selectedEndpoints = null
-        connectReadyDeferred?.cancel()
-        descriptorWriteDeferred?.cancel()
-        characteristicWriteDeferred?.cancel()
-        runCatching {
-            active?.disconnect()
-            active?.close()
+        val activeGatt = synchronized(lifecycleLock) {
+            if (closed) return
+            closed = true
+            isOpen = false
+            val link = currentLink
+            currentLink = null
+            val error = TransportClosedException("BLE GATT transport is closed.")
+            link?.ready?.completeExceptionally(error)
+            link?.writeAck?.completeExceptionally(error)
+            link?.gatt
         }
         _incomingBytes.close()
+        disconnectGatt(activeGatt)
+    }
+
+    private fun receiveNotification(link: GattLink, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        val disconnected = synchronized(lifecycleLock) {
+            if (!isOpen || currentLink !== link || characteristic !== link.notifyCharacteristic || value.isEmpty()) return
+            // GATT callbacks cannot suspend. A lost UART chunk makes the current response unusable.
+            if (_incomingBytes.trySend(value.copyOf()).isSuccess) return
+            invalidateLink(link, TransportClosedException("BLE receive buffer is full."), discardBytes = true)
+        }
+        disconnectGatt(disconnected)
+    }
+
+    private fun failLink(link: GattLink, error: TransportClosedException) {
+        val activeGatt = synchronized(lifecycleLock) {
+            invalidateLink(link, error)
+        }
+        disconnectGatt(activeGatt)
+    }
+
+    /** Marks an attempt failed and releases its active GATT for closing by the caller. */
+    private fun invalidateLink(link: GattLink, error: TransportClosedException, discardBytes: Boolean = false): BluetoothGatt? {
+        if (currentLink !== link || link.failure != null) return null
+        link.failure = error
+        link.ready.completeExceptionally(error)
+        link.writeAck?.completeExceptionally(error)
+        if (!isOpen) return null
+        closed = true
+        isOpen = false
+        currentLink = null
+        if (discardBytes) {
+            _incomingBytes.cancel(CancellationException(error.message, error))
+        } else {
+            _incomingBytes.close(error)
+        }
+        return link.gatt
+    }
+
+    private fun discardAttempt(link: GattLink) {
+        val activeGatt = synchronized(lifecycleLock) {
+            if (currentLink !== link) return
+            currentLink = null
+            link.ready.cancel()
+            link.gatt
+        }
+        disconnectGatt(activeGatt)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun disconnectGatt(gatt: BluetoothGatt?) {
+        runCatching { gatt?.disconnect() }
+        runCatching { gatt?.close() }
     }
 
     @SuppressLint("MissingPermission")

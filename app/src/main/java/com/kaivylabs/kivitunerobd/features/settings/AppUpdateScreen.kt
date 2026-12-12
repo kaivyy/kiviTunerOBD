@@ -23,6 +23,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,10 +55,10 @@ import com.kaivylabs.kivitunerobd.updater.UpdateConstants
 import com.kaivylabs.kivitunerobd.updater.UpdateErrorReason
 import com.kaivylabs.kivitunerobd.updater.UpdatePhase
 import com.kaivylabs.kivitunerobd.updater.UpdateReleaseInfo
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @Composable
 fun AppUpdateScreen(
@@ -204,8 +205,8 @@ private fun InstalledVersionCard(
                 )
                 Text(
                     text = kiviText(
-                        "Quietly check GitHub every 6 hours while idle & online (never interrupts ECU sessions)",
-                        "Cek ringan ke GitHub tiap 6 jam saat idle & online (tidak mengganggu koneksi ECU)"
+                        "Check GitHub at app startup when online and disconnected, at most once every 6 hours",
+                        "Cek GitHub saat aplikasi dibuka, jika online dan tidak terhubung ke kendaraan, maksimal sekali tiap 6 jam"
                     ),
                     style = KiviTypography.caption,
                     color = colors.textSecondary
@@ -313,7 +314,6 @@ private fun UpdateStatusCard(
                 release = phase.release,
                 downloaded = phase.downloaded,
                 needsInstallPermission = phase.needsInstallPermission,
-                isDebugBuild = updateState.isDebugBuild,
                 onReportInstallLaunchFailure = onReportInstallLaunchFailure,
                 onClearCache = onClearCache
             )
@@ -382,8 +382,8 @@ private fun ReleaseAvailableCard(
         if (isDebugBuild) {
             Text(
                 text = kiviText(
-                    "Note: Debug builds (.debug) use a separate app ID. Installing this signed release APK installs the release build separately without erasing debug data.",
-                    "Catatan: Versi debug (.debug) memakai ID aplikasi terpisah. Memasang APK rilis ini akan menginstal versi release secara terpisah tanpa menimpa data debug."
+                    "Open GitHub to get the release package. In-app installation is available in release builds.",
+                    "Buka GitHub untuk mengambil paket rilis. Instalasi dalam aplikasi tersedia di versi rilis."
                 ),
                 style = KiviTypography.caption,
                 color = colors.warning
@@ -394,11 +394,13 @@ private fun ReleaseAvailableCard(
             ReleaseNotesBox(notes = release.releaseNotes)
         }
 
-        KiviPrimaryButton(
-            text = kiviText("Download & Verify APK", "Unduh & Verifikasi APK"),
-            onClick = onDownload,
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (!isDebugBuild) {
+            KiviPrimaryButton(
+                text = kiviText("Download & Verify APK", "Unduh & Verifikasi APK"),
+                onClick = onDownload,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -547,12 +549,12 @@ private fun ReadyToInstallCard(
     release: UpdateReleaseInfo,
     downloaded: DownloadedUpdate,
     needsInstallPermission: Boolean,
-    isDebugBuild: Boolean,
     onReportInstallLaunchFailure: (String?) -> Unit,
     onClearCache: () -> Unit
 ) {
     val colors = KiviTheme.colors
     val sizeMb = String.format(Locale.US, "%.2f MB", downloaded.sizeBytes / (1024.0 * 1024.0))
+    val scope = rememberCoroutineScope()
 
     Column(
         modifier = Modifier
@@ -596,17 +598,6 @@ private fun ReadyToInstallCard(
             color = colors.textSecondary
         )
 
-        if (isDebugBuild) {
-            Text(
-                text = kiviText(
-                    "Note: Installing this signed APK installs the release package alongside this debug build.",
-                    "Catatan: Memasang APK ini akan menginstal versi release berdampingan dengan versi debug."
-                ),
-                style = KiviTypography.caption,
-                color = colors.warning
-            )
-        }
-
         if (release.releaseNotes.isNotBlank()) {
             ReleaseNotesBox(notes = release.releaseNotes)
         }
@@ -633,10 +624,10 @@ private fun ReadyToInstallCard(
             KiviPrimaryButton(
                 text = kiviText("Install Update", "Pasang Pembaruan"),
                 onClick = {
-                    ApkInstallLauncher.launchApkInstall(context, File(downloaded.apkFilePath))
-                        .onFailure { err ->
-                            onReportInstallLaunchFailure(err.message)
-                        }
+                    scope.launch {
+                        ApkInstallLauncher.launchApkInstall(context, downloaded, release.versionName)
+                            .onFailure { err -> onReportInstallLaunchFailure(err.message) }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -674,6 +665,7 @@ private fun UpdateErrorCard(
         UpdateErrorReason.NO_SIGNED_APK -> kiviText("Signed APK Not Published Yet", "APK Signed Belum Tersedia")
         UpdateErrorReason.CHECKSUM_MISMATCH -> kiviText("Checksum Verification Failed", "Verifikasi SHA-256 Gagal")
         UpdateErrorReason.NETWORK_ERROR -> kiviText("Network Request Failed", "Gagal Menghubungi GitHub")
+        UpdateErrorReason.INVALID_APK -> kiviText("APK Identity Verification Failed", "Verifikasi Identitas APK Gagal")
         UpdateErrorReason.STORAGE_ERROR -> kiviText("Cache Storage Error", "Gagal Menyimpan File Cache")
         UpdateErrorReason.INSTALL_LAUNCH_FAILED -> kiviText("Cannot Open Installer", "Gagal Membuka Pemasang Android")
     }
@@ -697,6 +689,10 @@ private fun UpdateErrorCard(
         UpdateErrorReason.NETWORK_ERROR -> kiviText(
             "Could not complete HTTPS download (${error.detail ?: "connection error"}).",
             "Unduhan HTTPS tidak dapat diselesaikan (${error.detail ?: "gangguan jaringan"})."
+        )
+        UpdateErrorReason.INVALID_APK -> kiviText(
+            "Android could not verify the package, signing certificate, or version for this update.",
+            "Android tidak dapat memverifikasi paket, sertifikat, atau versi pembaruan ini."
         )
         UpdateErrorReason.STORAGE_ERROR -> kiviText(
             "Check free device storage space before downloading again.",

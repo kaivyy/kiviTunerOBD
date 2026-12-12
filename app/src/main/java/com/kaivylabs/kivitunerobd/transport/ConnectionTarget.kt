@@ -46,7 +46,7 @@ sealed interface ConnectionTarget {
         val host: String,
         val port: Int = 13400,
         val testerAddress: Int = 0x0E80,
-        val ecuAddress: Int = 0x1000,
+        val ecuAddress: Int = 0,
         val name: String = "DoIP ($host:$port)"
     ) : ConnectionTarget {
         override val label: String get() = name

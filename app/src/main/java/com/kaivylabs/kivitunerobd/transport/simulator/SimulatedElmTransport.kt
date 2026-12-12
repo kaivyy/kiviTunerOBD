@@ -446,7 +446,8 @@ class SimulatedElmTransport(
             } else {
                 legacyFrame("85 F1 13 53 01 15 03 00")
             }
-            "04", "14" -> {
+            "04" -> legacyFrame("83 F1 13 7F 04 11")
+            "14FF00" -> {
                 storedDtcCleared = true
                 legacyFrame("81 F1 13 54")
             }
@@ -502,7 +503,7 @@ class SimulatedElmTransport(
     private fun gmAldlReply(cmd: String): String {
         if (cmd == "ALDL_CLEAR" || cmd == "04") {
             storedDtcCleared = true
-            return "44"
+            return "NO DATA"
         }
         if (cmd != "ALDL_POLL" && cmd != "0100" && cmd != "ALDL_DTC") {
             return "NO DATA"
@@ -581,9 +582,9 @@ class SimulatedElmTransport(
             } else {
                 "18FECB00 00 FF 6E 00 00 01 FF FF"
             }
-            "CCFE00" -> {
+            "D3FE00" -> {
                 storedDtcCleared = true
-                "18E8FF00 00 FF FF FF FF CC FE 00"
+                "18E8F900 00 FF FF FF F9 D3 FE 00"
             }
             else -> "NO DATA"
         }

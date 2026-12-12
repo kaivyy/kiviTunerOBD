@@ -16,11 +16,11 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -41,12 +41,12 @@ class DoipTcpTransport(
     private val host: String,
     private val port: Int = DoipProtocol.DEFAULT_PORT,
     private val testerAddress: Int = 0x0E80,
-    private val initialEcuAddress: Int = 0x1000,
+    private val initialEcuAddress: Int = 0,
     private val bindToWifiNetwork: Boolean = true,
     private val connectTimeoutMs: Long = 5_000L
 ) : ObdTransport {
 
-    private val _incomingBytes = Channel<ByteArray>(Channel.UNLIMITED)
+    private val _incomingBytes = Channel<ByteArray>(capacity = 8)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
     override val transportType: TransportType = TransportType.DOIP_ETHERNET
     override val capabilities: TransportCapabilities = TransportCapabilities(
@@ -67,21 +67,51 @@ class DoipTcpTransport(
 
     private val writeMutex = Mutex()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleLock = Any()
+    private var started = false
+    private var closed = false
     private val cmdBuffer = StringBuilder()
+    private var pendingRequest: ByteArray? = null
+    @Volatile
     private var socket: Socket? = null
-    private var readerJob: Job? = null
 
     override suspend fun open() {
+        require(testerAddress in 1..0xFFFF) { "Invalid DoIP tester logical address." }
+        require(initialEcuAddress in 0..0xFFFF && initialEcuAddress != testerAddress) {
+            "Invalid DoIP ECU logical address."
+        }
         val (validHost, validPort) = WifiEndpointValidator.validate(host, port.toString()).getOrElse { err ->
             throw IllegalArgumentException(err.message ?: "Invalid DoIP endpoint.", err)
         }
-        val activeSocket = withContext(Dispatchers.IO) {
+        synchronized(lifecycleLock) {
+            if (started || closed) throw TransportClosedException("DoIP transport cannot be reopened.")
+            started = true
+        }
+        try {
+            val activeSocket = connectSocket(validHost, validPort)
+            synchronized(lifecycleLock) {
+                if (closed || activeSocket.isClosed) throw TransportClosedException("DoIP socket closed during activation.")
+                isOpen = true
+                startReaderLoop(activeSocket)
+            }
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
+    }
+
+    private suspend fun connectSocket(validHost: String, validPort: Int): Socket =
+        withContext(Dispatchers.IO) {
             val sock = createSocket()
             val watchdog = ioScope.launch {
                 delay(connectTimeoutMs)
                 runCatching { sock.close() }
             }
             try {
+                synchronized(lifecycleLock) {
+                    if (closed) throw TransportClosedException("DoIP transport is closed.")
+                    socket = sock
+                }
                 sock.tcpNoDelay = true
                 sock.soTimeout = connectTimeoutMs.toInt()
                 sock.connect(InetSocketAddress(validHost, validPort), connectTimeoutMs.toInt())
@@ -93,11 +123,11 @@ class DoipTcpTransport(
 
                 val activationFrame = readSingleDoipFrameBlocking(input)
                     ?: throw IOException("No DoIP Routing Activation reply from $validHost:$validPort")
-                val parsed = DoipProtocol.parseRoutingActivationResponse(activationFrame)
-                if (parsed == null || !parsed.first) {
+                val parsed = DoipProtocol.parseRoutingActivationResponse(activationFrame, testerAddress)
+                if (parsed == null || !parsed.first || parsed.second == 0 || parsed.second == testerAddress) {
                     throw IOException("DoIP Routing Activation rejected by $validHost:$validPort")
                 }
-                if (initialEcuAddress <= 0 || initialEcuAddress == 0x1000) {
+                if (initialEcuAddress == 0) {
                     negotiatedEcuAddress = parsed.second
                 }
                 sock.soTimeout = 0
@@ -112,12 +142,8 @@ class DoipTcpTransport(
                 watchdog.cancel()
             }
         }
-        socket = activeSocket
-        isOpen = true
-        startReaderLoop(activeSocket)
-    }
 
-    override suspend fun write(bytes: ByteArray) {
+    override suspend fun write(bytes: ByteArray) = writeMutex.withLock {
         if (!isOpen) throw TransportClosedException("DoIP transport is closed.")
         for (b in bytes) {
             val ch = (b.toInt() and 0xFF).toChar()
@@ -126,22 +152,34 @@ class DoipTcpTransport(
                 cmdBuffer.clear()
                 handleCommand(cmd)
             } else if (ch != '\n') {
+                if (cmdBuffer.length >= capabilities.maxWriteBytes) {
+                    close()
+                    throw TransportClosedException("DoIP command exceeds the adapter buffer limit.")
+                }
                 cmdBuffer.append(ch)
             }
         }
     }
 
     override suspend fun close() {
-        isOpen = false
-        readerJob?.cancel()
-        readerJob = null
-        ioScope.cancel()
-        runCatching { socket?.close() }
-        socket = null
+        val activeSocket = synchronized(lifecycleLock) {
+            if (closed) return
+            closed = true
+            isOpen = false
+            socket.also { socket = null }
+        }
+        runCatching { activeSocket?.close() }
         _incomingBytes.close()
+        ioScope.cancel()
     }
 
     private suspend fun handleCommand(rawCmd: String) {
+        if (pendingRequest != null) {
+            // A DoIP diagnostic packet has no request ID. Invalidate a timed-out request by closing
+            // its connection so a later reply cannot be assigned to a new request.
+            close()
+            throw TransportClosedException("Previous DoIP request did not complete. Reconnect to continue.")
+        }
         if (rawCmd.isEmpty()) {
             emitAscii("STOPPED\r>")
             return
@@ -169,67 +207,86 @@ class DoipTcpTransport(
         val udsBytes = ByteArray(clean.length / 2) { idx ->
             clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
         }
-        if (udsBytes.isEmpty()) {
-            emitAscii("?\r>")
-            return
-        }
         val packet = DoipProtocol.buildDiagnosticMessage(
             sourceAddress = testerAddress,
             targetAddress = negotiatedEcuAddress,
             udsPayload = udsBytes
         )
         val activeSocket = socket ?: throw TransportClosedException("DoIP socket is closed.")
-        writeMutex.withLock {
+        pendingRequest = udsBytes
+        try {
             withContext(Dispatchers.IO) {
-                try {
-                    val out = activeSocket.getOutputStream()
-                    out.write(packet)
-                    out.flush()
-                } catch (e: IOException) {
-                    isOpen = false
-                    throw TransportClosedException("DoIP TCP write failed: ${e.message}", e)
-                }
+                val out = activeSocket.getOutputStream()
+                out.write(packet)
+                out.flush()
             }
+        } catch (e: CancellationException) {
+            close()
+            throw e
+        } catch (e: IOException) {
+            close()
+            throw TransportClosedException("DoIP TCP write failed: ${e.message}", e)
         }
     }
 
     private fun startReaderLoop(activeSocket: Socket) {
-        readerJob = ioScope.launch {
+        ioScope.launch {
+            var streamError: TransportClosedException? = null
             try {
                 val input = activeSocket.getInputStream()
                 while (isActive && isOpen) {
                     val frame = readSingleDoipFrameBlocking(input) ?: break
                     when (frame.payloadType) {
                         DoipProtocol.TYPE_ALIVE_CHECK_REQ -> {
-                            runCatching {
-                                writeMutex.withLock {
-                                    withContext(Dispatchers.IO) {
-                                        val out = activeSocket.getOutputStream()
-                                        out.write(DoipProtocol.buildAliveCheckResponse(testerAddress))
-                                        out.flush()
-                                    }
-                                }
+                            writeMutex.withLock {
+                                val out = activeSocket.getOutputStream()
+                                out.write(DoipProtocol.buildAliveCheckResponse(testerAddress))
+                                out.flush()
                             }
                         }
                         DoipProtocol.TYPE_DIAG_MESSAGE -> {
                             val diag = DoipProtocol.parseDiagnosticMessage(frame) ?: continue
-                            val isPendingNrc = diag.udsBytes.size >= 3 &&
-                                (diag.udsBytes[0].toInt() and 0xFF) == 0x7F &&
-                                (diag.udsBytes[2].toInt() and 0xFF) == 0x78
-                            if (isPendingNrc) continue
-                            emitAscii(formatUdsAsCan11IsoTp("7E8", diag.udsBytes) + "\r>")
+                            if (diag.sourceAddress != negotiatedEcuAddress || diag.targetAddress != testerAddress) continue
+                            writeMutex.withLock {
+                                val request = pendingRequest ?: return@withLock
+                                if (!matchesDiagnosticResponse(request, diag.udsBytes)) return@withLock
+                                if (diag.udsBytes.size >= 3 && byteValue(diag.udsBytes[0]) == 0x7F &&
+                                    byteValue(diag.udsBytes[2]) == 0x78
+                                ) return@withLock
+                                val response = if (diag.udsBytes.size > MAX_BRIDGED_PAYLOAD_BYTES) {
+                                    "BUFFER FULL: DoIP diagnostic response exceeds the session limit."
+                                } else {
+                                    formatDiagnosticPayload(diag.sourceAddress, diag.udsBytes)
+                                }
+                                emitAscii("$response\r>")
+                                pendingRequest = null
+                            }
                         }
                         DoipProtocol.TYPE_DIAG_MESSAGE_NEG_ACK -> {
-                            emitAscii("NO DATA\r>")
+                            writeMutex.withLock {
+                                val request = pendingRequest ?: return@withLock
+                                val payload = frame.payload
+                                if (payload.size < 5) return@withLock
+                                val source = (byteValue(payload[0]) shl 8) or byteValue(payload[1])
+                                val target = (byteValue(payload[2]) shl 8) or byteValue(payload[3])
+                                if (source != negotiatedEcuAddress || target != testerAddress) return@withLock
+                                val echoedSize = payload.size - 5
+                                if (echoedSize > request.size || (0 until echoedSize).any { payload[5 + it] != request[it] }) {
+                                    return@withLock
+                                }
+                                emitAscii("DATA ERROR: DoIP diagnostic request rejected (${hex2(byteValue(payload[4]))}).\r>")
+                                pendingRequest = null
+                            }
                         }
                         // Positive Ack (0x8002) precedes actual 0x8001 payload; keep waiting for data.
                     }
                 }
-            } catch (_: IOException) {
-                // Socket disconnected cleanly or closed.
+            } catch (e: IOException) {
+                streamError = TransportClosedException("DoIP TCP read failed: ${e.message}", e)
             } finally {
                 isOpen = false
-                _incomingBytes.close()
+                _incomingBytes.close(streamError)
+                runCatching { activeSocket.close() }
             }
         }
     }
@@ -243,14 +300,17 @@ class DoipTcpTransport(
         return Socket()
     }
 
-    private fun emitAscii(text: String) {
+    private suspend fun emitAscii(text: String) {
         if (isOpen) {
-            _incomingBytes.trySend(text.toByteArray(Charsets.US_ASCII))
+            _incomingBytes.send(text.toByteArray(Charsets.US_ASCII))
         }
     }
 
     companion object {
         private val nextGeneration = AtomicLong(0L)
+        // Compact hex doubles the payload size. Leave room for the address, separator, and prompt
+        // within Elm327Session's 65,536-byte response budget.
+        private const val MAX_BRIDGED_PAYLOAD_BYTES = 32_760
 
         internal fun readSingleDoipFrameBlocking(input: java.io.InputStream): DoipFrame? {
             val header = ByteArray(DoipProtocol.HEADER_SIZE)
@@ -259,11 +319,13 @@ class DoipTcpTransport(
                 ((header[5].toLong() and 0xFFL) shl 16) or
                 ((header[6].toLong() and 0xFFL) shl 8) or
                 (header[7].toLong() and 0xFFL)
-            if (len < 0 || len > 65_536) return null
+            if (len > 65_536) throw IOException("DoIP frame exceeds the 65,536-byte receive limit.")
             val total = ByteArray(DoipProtocol.HEADER_SIZE + len.toInt())
             System.arraycopy(header, 0, total, 0, DoipProtocol.HEADER_SIZE)
-            if (len > 0 && !readFully(input, total, len.toInt(), DoipProtocol.HEADER_SIZE)) return null
-            return DoipProtocol.parseSingleFrame(total)
+            if (len > 0 && !readFully(input, total, len.toInt(), DoipProtocol.HEADER_SIZE)) {
+                throw IOException("DoIP connection closed before the frame completed.")
+            }
+            return DoipProtocol.parseSingleFrame(total) ?: throw IOException("Invalid DoIP header.")
         }
 
         private fun readFully(
@@ -281,29 +343,30 @@ class DoipTcpTransport(
             return true
         }
 
-        internal fun formatUdsAsCan11IsoTp(ecu: String, payload: ByteArray): String {
-            if (payload.size <= 7) {
-                val lenHex = hex2(payload.size)
-                val body = payload.joinToString(" ") { hex2(it.toInt()) }
-                return "$ecu $lenHex $body"
+        private fun formatDiagnosticPayload(sourceAddress: Int, payload: ByteArray): String =
+            buildString(12 + payload.size * 2) {
+                append("DOIP ")
+                append(hex2(sourceAddress ushr 8))
+                append(hex2(sourceAddress))
+                append(' ')
+                for (byte in payload) append(hex2(byteValue(byte)))
             }
-            val lines = mutableListOf<String>()
-            val ffHi = 0x10 or ((payload.size ushr 8) and 0x0F)
-            val ffLo = payload.size and 0xFF
-            lines += "$ecu ${hex2(ffHi)} ${hex2(ffLo)} " +
-                payload.copyOfRange(0, 6).joinToString(" ") { hex2(it.toInt()) }
-            var offset = 6
-            var seq = 1
-            while (offset < payload.size) {
-                val end = minOf(offset + 7, payload.size)
-                val slice = payload.copyOfRange(offset, end).map { it.toInt() and 0xFF }.toMutableList()
-                while (slice.size < 7) slice += 0xAA
-                lines += "$ecu ${hex2(0x20 or (seq and 0x0F))} " + slice.joinToString(" ") { hex2(it) }
-                offset = end
-                seq = (seq + 1) and 0x0F
+
+        private fun matchesDiagnosticResponse(request: ByteArray, response: ByteArray): Boolean {
+            val service = byteValue(request[0])
+            val replyService = byteValue(response[0])
+            if (replyService == 0x7F) return response.size >= 3 && byteValue(response[1]) == service
+            if (replyService != ((service + 0x40) and 0xFF)) return false
+            val echoedBytes = when (service) {
+                0x22 -> 2
+                0x01, 0x02, 0x09, 0x10, 0x19, 0x21, 0x3E -> 1
+                else -> 0
             }
-            return lines.joinToString("\n")
+            return request.size > echoedBytes && response.size > echoedBytes &&
+                (1..echoedBytes).all { response[it] == request[it] }
         }
+
+        private fun byteValue(byte: Byte): Int = byte.toInt() and 0xFF
 
         suspend fun discoverVehiclesUdp(timeoutMs: Long = 1_500L): List<DoipVehicleAnnouncement> =
             withContext(Dispatchers.IO) {
@@ -321,15 +384,16 @@ class DoipTcpTransport(
                                 DoipProtocol.DEFAULT_PORT
                             )
                         )
-                        val deadline = System.currentTimeMillis() + timeoutMs
+                        val deadline = System.nanoTime() / 1_000_000L + timeoutMs
                         val buf = ByteArray(256)
-                        while (System.currentTimeMillis() < deadline) {
-                            val pkt = DatagramPacket(buf, buf.size)
-                            val received = runCatching {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        while (isActive && System.nanoTime() / 1_000_000L < deadline && found.size < 64) {
+                            pkt.length = buf.size
+                            try {
                                 sock.receive(pkt)
-                                true
-                            }.getOrDefault(false)
-                            if (!received) continue
+                            } catch (_: SocketTimeoutException) {
+                                continue
+                            }
                             val frame = DoipProtocol.parseSingleFrame(pkt.data.copyOf(pkt.length)) ?: continue
                             val parsed = DoipProtocol.parseVehicleIdentResponse(
                                 frame = frame,

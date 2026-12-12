@@ -26,8 +26,18 @@ enum class ObdProtocol(
     USER1_CAN('B', "User1 CAN (11-bit ID, 125 kbaud)", ProtocolFamily.CAN_11BIT),
     USER2_CAN('C', "User2 CAN (11-bit ID, 50 kbaud)", ProtocolFamily.CAN_11BIT);
 
+    val isKwp: Boolean
+        get() = this == ISO_14230_4_KWP_5BAUD || this == ISO_14230_4_KWP_FAST
+
     companion object {
         private val atdpnRegex = Regex("^A?\\s*([0-9A-C])$")
+
+        internal fun matchesAtdpn(raw: String, expectedCode: Char): Boolean {
+            val value = raw.trim().uppercase()
+            val reported = atdpnRegex.matchEntire(value)?.groupValues?.get(1)?.single() ?: return false
+            if (expectedCode == '0') return reported == '0' || value.length > 1 && value.startsWith('A')
+            return value.length == 1 && reported == expectedCode
+        }
 
         fun fromAtdpn(raw: String): ObdProtocol {
             // ATDPN prefixes 'A' when auto-search selected the protocol (e.g., "A6", "A5", "AA", "5").

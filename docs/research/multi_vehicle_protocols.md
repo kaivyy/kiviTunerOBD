@@ -31,6 +31,6 @@ This document summarizes international automotive diagnostic standards, academic
 
 | Adapter Category | Works With | Limitations |
 |---|---|---|
-| **ELM327 v1.5 (PIC18F25K80) / STN / OBDLink** | OBD-II, EOBD, JOBD K-Line (`ATIB`/`ATIIA`/`ATSH`), UDS, EV CAN, J1939, Euro 5 Moto | Cannot speak 8192 baud non-OBD GM ALDL; low-cost v2.1 clones often drop K-Line timing |
+| **ELM327 v1.5 (PIC18F25K80) / STN / OBDLink** | OBD-II, EOBD, JOBD Pin 7 K-Line (`ATIB`/`ATIIA`/`ATSH`), UDS, EV CAN, J1939, Euro 5 Moto | Cannot speak 8192 baud GM ALDL or legacy 5V Suzuki Pin 9 SDL (non-Pin 7 K-Line); low-cost v2.1 clones often drop K-Line timing |
 | **USB FTDI ALDL / KKL 409.1 Cable** | Opel Blazer GM ALDL (8192 baud), Direct K-Line (`KW1281`, `DS2`, `Consult I`, pre-Euro 5 Moto) | Requires Android USB OTG Host + vehicle-specific pin breakout (12-pin ALDL / 14-pin Consult / 3-6 pin Moto) |
 | **Ethernet USB-C / ENET / Vehicle Wi-Fi LAN** | Modern DoIP vehicles (`ISO 13400-2`, TCP/UDP `13400`) | Vehicle gateway must expose DoIP interface on LAN |

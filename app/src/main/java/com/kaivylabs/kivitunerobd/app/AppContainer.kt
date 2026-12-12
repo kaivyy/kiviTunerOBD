@@ -28,6 +28,7 @@ import com.kaivylabs.kivitunerobd.data.storage.TelemetrySessionRecorder
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.AdapterInitReport
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
 import com.kaivylabs.kivitunerobd.diagnostic.freeze_frame.FreezeFrameSnapshot
 import com.kaivylabs.kivitunerobd.diagnostic.obd.ClearDtcResult
 import com.kaivylabs.kivitunerobd.diagnostic.obd.DiagnosticReportFormatter
@@ -144,7 +145,8 @@ class AppContainer(appContext: Context) {
                     val requestedRawProf = target.rawProtocol
                         ?: _activeProfile.value.takeIf { target.rawMode }
                     if (target.rawMode && requestedRawProf != null) {
-                        val baud = target.preferredBaud ?: activeCustomAdx?.baudRate ?: requestedRawProf.defaultBaud ?: 8192
+                        val adx = activeCustomAdx.takeIf { requestedRawProf == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER }
+                        val baud = target.preferredBaud ?: adx?.baudRate ?: requestedRawProf.defaultBaud ?: 8192
                         val usbRaw = UsbSerialTransport(
                             context = appContext,
                             deviceId = target.deviceId,
@@ -156,7 +158,7 @@ class AppContainer(appContext: Context) {
                         RawSerialProtocolBridge(
                             rawTransport = usbRaw,
                             profile = requestedRawProf,
-                            customAdx = activeCustomAdx,
+                            customAdx = adx,
                             baudRate = baud
                         )
                     } else {
@@ -319,7 +321,8 @@ class AppContainer(appContext: Context) {
             val current = connectionState.value
             current !is ConnectionState.Disconnected && current !is ConnectionState.Error
         },
-        canRequestPackageInstalls = { ApkInstallLauncher.canRequestPackageInstalls(appContext) }
+        canRequestPackageInstalls = { ApkInstallLauncher.canRequestPackageInstalls(appContext) },
+        verifyApk = { file, version -> ApkInstallLauncher.verifyUpdateApk(appContext, file, version) }
     )
     val updateState: StateFlow<AppUpdateUiState> = appUpdateManager.state
 
@@ -492,12 +495,8 @@ class AppContainer(appContext: Context) {
                     byteSize = trimmed.toByteArray(Charsets.UTF_8).size,
                     updatedAtMs = System.currentTimeMillis()
                 )
-                userChangedCustomProfile = true
                 storageRepository.upsertCustomProfile(rec)
-                userPreferencesStore.setActiveCustomProfileId(rec.id)
                 _customProfiles.value = storageRepository.listCustomProfiles()
-                _activeCustomProfileId.value = rec.id
-                applyLoadedCustomProfile(rec)
                 refreshHistoryAndStatsLocked()
                 rec
             }
@@ -511,12 +510,8 @@ class AppContainer(appContext: Context) {
                     byteSize = trimmed.toByteArray(Charsets.UTF_8).size,
                     updatedAtMs = System.currentTimeMillis()
                 )
-                userChangedCustomProfile = true
                 storageRepository.upsertCustomProfile(rec)
-                userPreferencesStore.setActiveCustomProfileId(rec.id)
                 _customProfiles.value = storageRepository.listCustomProfiles()
-                _activeCustomProfileId.value = rec.id
-                applyLoadedCustomProfile(rec)
                 refreshHistoryAndStatsLocked()
                 rec
             }
@@ -680,7 +675,7 @@ class AppContainer(appContext: Context) {
 
         val activeProf = initReport.vehicleProfile
         val discovered = withContext(Dispatchers.IO) {
-            if (activeProf.supportsMode01Fallback) {
+            if (activeProf.supportsMode01Fallback && initReport.jobdLocalPids.isEmpty()) {
                 PidDiscoveryService.discoverMode01(
                     session = session,
                     protocolFamily = initReport.protocol.family,
@@ -692,6 +687,7 @@ class AppContainer(appContext: Context) {
         }
         val pollablePids = linkedSetOf<Int>().apply {
             addAll(discovered.pollableSensorPids)
+            addAll(initReport.jobdSupportedPids)
             when (activeProf) {
                 VehicleProtocolProfile.UDS_EV_ZEVON_UDS,
                 VehicleProtocolProfile.DOIP_ETHERNET_UDS -> {
@@ -733,11 +729,7 @@ class AppContainer(appContext: Context) {
                 VehicleProtocolProfile.RAW_KLINE_DIRECT -> {
                     addAll(listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11))
                 }
-                else -> {
-                    if (activeProf.group == ProtocolGroup.JOBD_JAPAN && discovered.pollableSensorPids.isEmpty()) {
-                        addAll(listOf(0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x42))
-                    }
-                }
+                else -> Unit
             }
             activeCustomObdb?.pidDefinitions?.forEach { add(it.pid) }
         }
@@ -749,7 +741,7 @@ class AppContainer(appContext: Context) {
 
         // Update active vehicle metadata and persist to SQLite.
         val currentVehicleId = _activeVehicleId.value
-        if (currentVehicleId != null) {
+        if (currentVehicleId != null && !connectionCoordinator.isSimulatedSession.value) {
             var updatedVehicle: VehicleProfile? = null
             _vehicles.update { list ->
                 list.map { v ->
@@ -771,17 +763,23 @@ class AppContainer(appContext: Context) {
             }
         }
 
+        val isSlowLegacyProtocol = initReport.protocol.family == ProtocolFamily.LEGACY ||
+            initReport.protocol.family == ProtocolFamily.UNKNOWN ||
+            activeProf == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER ||
+            activeProf == VehicleProtocolProfile.RAW_KLINE_DIRECT
+        val enginePollTimeoutMs = if (isSlowLegacyProtocol) 3_500L else 1_500L
         val engine = LivePollingEngine(
             session = session,
             protocol = initReport.protocol,
             store = telemetryStore,
             supportsMultiPid = activeProf.transportMode == ProtocolTransportMode.ELM327,
+            pollTimeoutMs = enginePollTimeoutMs,
             onReadingsDecoded = { readings ->
                 telemetryRecorder.enqueue(readings)
             },
             onLinkLost = {
                 appScope.launch {
-                    connectionCoordinator.reconnectIfAllowed()
+                    connectionCoordinator.reconnectIfAllowed(expectedSession = session)
                 }
             },
             vehicleProfile = activeProf,
@@ -791,7 +789,9 @@ class AppContainer(appContext: Context) {
             customObdbProvider = { activeCustomObdb },
             customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value),
             mode01AdvertisedPids = if (activeProf.group == ProtocolGroup.JOBD_JAPAN) discovered.pollableSensorPids else null,
-            negotiatedInitCommands = initReport.negotiatedInitCommands
+            negotiatedInitCommands = initReport.negotiatedInitCommands,
+            jobdLocalPids = initReport.jobdLocalPids,
+            optimizeSingleEcuResponseTimer = initReport.respondingEcus.size <= 1
         ).apply {
             updatePollingConfig(currentPollingRate, currentMultiPidEnabled)
             setScope(currentPollingScope)
@@ -1093,9 +1093,8 @@ class AppContainer(appContext: Context) {
             session = session,
             protocolFamily = initReport.protocol.family,
             vehicleProfile = initReport.vehicleProfile,
-            customAdx = activeCustomAdx,
-            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value),
-            negotiatedInitCommands = initReport.negotiatedInitCommands
+            negotiatedInitCommands = initReport.negotiatedInitCommands,
+            supportsKwpServices = initReport.protocol.isKwp
         )
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]
@@ -1124,6 +1123,7 @@ class AppContainer(appContext: Context) {
     }
 
     private fun syncVehicleIdentity(info: VehicleInfoResult) {
+        if (connectionCoordinator.isSimulatedSession.value) return
         val currentId = _activeVehicleId.value ?: return
         val initProtocol = connectionCoordinator.initReport.value?.let {
             it.protocolDescription ?: it.protocol.displayName

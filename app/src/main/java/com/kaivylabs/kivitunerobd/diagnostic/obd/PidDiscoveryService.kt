@@ -58,7 +58,7 @@ object PidDiscoveryService {
             if (ElmResponseNormalizer.classifyAdapterError(lines, raw) != null) {
                 break
             }
-            val messages = IsoTpReassembler.parseAndReassemble(lines, protocolFamily)
+            val messages = IsoTpReassembler.parseCompleteMessages(lines, protocolFamily)
             val block = SupportedPidDecoder.decodeBitmap(
                 messages = messages,
                 expectedResponseMode = 0x41,

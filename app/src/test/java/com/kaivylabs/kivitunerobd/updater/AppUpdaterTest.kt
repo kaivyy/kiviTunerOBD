@@ -154,6 +154,7 @@ class AppUpdaterTest {
                 hasNetwork = { true },
                 isObdSessionActive = { true },
                 canRequestPackageInstalls = { true },
+                verifyApk = { _, _ -> },
                 clockMs = { 10_000L },
                 ioDispatcher = Dispatchers.Unconfined
             )
@@ -172,6 +173,7 @@ class AppUpdaterTest {
                 hasNetwork = { true },
                 isObdSessionActive = { false },
                 canRequestPackageInstalls = { true },
+                verifyApk = { _, _ -> },
                 clockMs = { 5_000_000L + 60_000L },
                 ioDispatcher = Dispatchers.Unconfined
             )
@@ -190,12 +192,41 @@ class AppUpdaterTest {
                 hasNetwork = { reqValidated -> !reqValidated },
                 isObdSessionActive = { false },
                 canRequestPackageInstalls = { true },
+                verifyApk = { _, _ -> },
                 clockMs = { 1_000_000L },
                 ioDispatcher = Dispatchers.Unconfined
             )
             offlineSilentManager.initializeAndMaybeAutoCheck().join()
             assertEquals(0, fakeClient.jsonCalls)
             assertEquals(UpdatePhase.Idle, offlineSilentManager.state.value.phase)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `debug builds show available release without downloading an in app update`() = runBlocking {
+        val tempDir = Files.createTempDirectory("updater-debug-test").toFile()
+        try {
+            val manager = AppUpdateManager(
+                scope = this,
+                updatesCacheDir = tempDir,
+                currentVersionName = "0.2.0-debug",
+                currentVersionCode = 2,
+                isDebugBuild = true,
+                initialSettings = AppUpdateSettings(autoCheckEnabled = false),
+                persistSettings = {},
+                networkClient = FakeUpdateNetworkClient(sampleReleaseJson("v0.3.0", 200_000L)),
+                hasNetwork = { true },
+                isObdSessionActive = { false },
+                canRequestPackageInstalls = { true },
+                verifyApk = { _, _ -> },
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            manager.checkForUpdates(manual = true)?.join()
+            assertTrue(manager.state.value.phase is UpdatePhase.UpdateAvailable)
+            assertNull(manager.downloadAvailableUpdate())
+            assertTrue(manager.state.value.phase is UpdatePhase.UpdateAvailable)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -228,6 +259,7 @@ class AppUpdaterTest {
                 hasNetwork = { true },
                 isObdSessionActive = { false },
                 canRequestPackageInstalls = { canInstall },
+                verifyApk = { _, _ -> },
                 clockMs = { 2_000_000L },
                 ioDispatcher = Dispatchers.Unconfined
             )
@@ -257,6 +289,7 @@ class AppUpdaterTest {
                 hasNetwork = { true },
                 isObdSessionActive = { false },
                 canRequestPackageInstalls = { canInstall },
+                verifyApk = { _, _ -> },
                 clockMs = { 2_010_000L },
                 ioDispatcher = Dispatchers.Unconfined
             )
@@ -279,6 +312,7 @@ class AppUpdaterTest {
                 hasNetwork = { true },
                 isObdSessionActive = { false },
                 canRequestPackageInstalls = { true },
+                verifyApk = { _, _ -> },
                 clockMs = { 2_020_000L },
                 ioDispatcher = Dispatchers.Unconfined
             )
@@ -315,6 +349,7 @@ class AppUpdaterTest {
                 hasNetwork = { true },
                 isObdSessionActive = { false },
                 canRequestPackageInstalls = { true },
+                verifyApk = { _, _ -> },
                 clockMs = { 3_000_000L },
                 ioDispatcher = Dispatchers.Unconfined
             )

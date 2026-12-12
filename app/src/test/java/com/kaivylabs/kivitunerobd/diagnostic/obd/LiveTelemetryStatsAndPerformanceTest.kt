@@ -25,6 +25,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -164,6 +165,21 @@ class LiveTelemetryStatsAndPerformanceTest {
         } finally {
             PidCatalog.clearDynamicDefinitions()
         }
+    }
+
+    @Test
+    fun `snapshot reuses unchanged sensor histories and preserves published values`() {
+        val store = LiveTelemetryStore()
+        store.startSession(setOf(0x0C, 0x05))
+        store.recordReadings(listOf(DecodedPidReading(0x0C, "7E8", 800.0, UnitKind.RPM, 1_000L)), 1_000L)
+        val before = store.snapshot()
+        store.recordReadings(listOf(DecodedPidReading(0x05, "7E8", 78.0, UnitKind.TEMP_C, 1_100L)), 1_100L)
+        val after = store.snapshot()
+        assertSame(before.histories[0x0C], after.histories[0x0C])
+        assertSame(before.historyTimestamps[0x0C], after.historyTimestamps[0x0C])
+        store.recordReadings(listOf(DecodedPidReading(0x0C, "7E8", 900.0, UnitKind.RPM, 1_200L)), 1_200L)
+        assertEquals(listOf(800.0), before.histories[0x0C])
+        assertEquals(listOf(800.0, 900.0), store.snapshot().histories[0x0C])
     }
 
     @Test
