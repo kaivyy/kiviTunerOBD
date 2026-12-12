@@ -236,6 +236,16 @@ internal fun howToUseNormalRanges(language: AppLanguage): List<NormalRangeGuideI
             "At warm idle, MAP normally stays around 25 - 42 kPa and rises toward atmospheric ~100 kPa under full throttle (non-turbo gasoline).",
             "Saat langsam mesin bensin non-turbo, MAP stabil di 25 - 42 kPa lalu naik mendekati 100 kPa saat gas penuh."
         )
+    ),
+    NormalRangeGuideItem(
+        id = "afr_lambda",
+        label = localizedText(language, "Air-Fuel Ratio (AFR / Lambda)", "Campuran Udara & BBM (AFR / Lambda)"),
+        normalRange = "14.5 - 14.8 AFR (1.00 lambda)",
+        watchOut = localizedText(
+            language,
+            "Shown on supported ECUs with wideband O2 (0124) or commanded equivalence ratio (0144). Enriching below 13.0 AFR under heavy load is normal; lean spikes above 15.5 AFR on petrol point to vacuum leaks or low fuel pressure. Switch AFR / lambda in Settings -> Air / Fuel.",
+            "Muncul otomatis pada ECU yang mendukung sensor O2 wideband (0124) atau rasio campuran perintah (0144). Di bawah 13.0 AFR saat gas penuh masih wajar; di atas 15.5 AFR pada mesin bensin bisa menandakan kebocoran hisap atau tekanan pompa BBM lemah. Ubah satuan AFR / lambda di Pengaturan -> Udara / BBM."
+        )
     )
 )
 
@@ -352,13 +362,13 @@ internal fun howToUseVehicleGuides(language: AppLanguage): List<VehicleSupportGu
     ),
     VehicleSupportGuideItem(
         id = "motorcycles",
-        title = localizedText(language, "Motorcycles (Euro 5+ & Injection)", "Sepeda Motor Injeksi (Euro 5+ & K-Line)"),
-        protocolBadge = "ISO 19689 6-Pin / KWP2000",
-        adapterRequired = localizedText(language, "Moto 3/4/6-Pin Adapter Cable + ELM327 / USB KKL", "Kabel Soket Motor 3/4/6-Pin + ELM327 / USB KKL"),
+        title = localizedText(language, "Motorcycles (Euro 5+ & Honda PGM-FI K-Line)", "Sepeda Motor Injeksi (Euro 5+ & Honda PGM-FI K-Line)"),
+        protocolBadge = "ISO 19689 6-Pin / KWP2000 / Honda K-Line",
+        adapterRequired = localizedText(language, "Moto Adapter Cable + ELM327 or USB FTDI KKL", "Kabel Soket Motor + ELM327 / USB FTDI KKL"),
         summary = localizedText(
             language,
-            "Euro 5+ motorcycles (Honda, Yamaha, Suzuki, Kawasaki, KTM) connect through a 6-pin ISO 19689 adapter cable + ELM327; older K-Line bikes use Direct USB KKL.",
-            "Motor Euro 5+ memakai kabel konverter 6-pin ke ELM327; motor injeksi generasi lama memakai kabel USB K-Line langsung (mode USB KKL 10400 baud)."
+            "Euro 5+ motorcycles use a 6-pin ISO 19689 adapter + ELM327. For Honda PGM-FI (Beat FI K81/K25, Vario, Scoopy) and universal K-Line bikes/cars, use a USB FTDI KKL cable under USB OTG -> Raw FTDI -> Direct USB K-Line (Baud Auto uses 10400 bps and auto-probes ISO-14230 0x33, Honda 70ms wake, physical 0x11/0x10/0x12, and Mode 21).",
+            "Motor Euro 5+ memakai kabel 6-pin ke ELM327. Untuk Honda PGM-FI (Beat FI K81/K25, Vario, Scoopy) dan kendaraan K-Line universal, pakai kabel USB FTDI KKL via USB OTG -> Raw FTDI -> USB K-Line Langsung (Baud Otomatis memakai 10400 bps dan mendeteksi otomatis ISO-14230 0x33, wake Honda 70ms, ECU fisik 0x11/0x10/0x12, serta fallback Mode 21)."
         )
     ),
     VehicleSupportGuideItem(
@@ -381,8 +391,8 @@ internal fun howToUseFeatures(language: AppLanguage): List<FeatureGuideItem> = l
         badge = localizedText(language, "At a Glance", "Ringkasan Cepat"),
         description = localizedText(
             language,
-            "Shows live engine RPM tachometer, vehicle speed, coolant temp (ECT), intake air temp (IAT), battery voltage, fuel trims (STFT/LTFT), MAP/MAF/TPS mini trends, and quick alerts if DTCs exist.",
-            "Menampilkan jarum RPM, kecepatan, suhu air radiator (ECT), suhu udara (IAT), voltase aki, koreksi BBM, grafik mini sensor, serta kartu pengingat status error DTC."
+            "Shows live engine RPM tachometer, vehicle speed, coolant temp (ECT), intake air temp (IAT), battery voltage, fuel trims (STFT/LTFT), MAP/MAF/TPS trends, AFR / Lambda on supported wideband/0144 ECUs, and quick DTC alerts.",
+            "Menampilkan jarum RPM, kecepatan, suhu air radiator (ECT), suhu udara (IAT), voltase aki, koreksi BBM, grafik mini sensor, kartu AFR / Lambda pada ECU yang mendukung, serta pengingat status error DTC."
         )
     ),
     FeatureGuideItem(
@@ -421,8 +431,8 @@ internal fun howToUseFeatures(language: AppLanguage): List<FeatureGuideItem> = l
         badge = localizedText(language, "Config & Updater", "Setelan & Update"),
         description = localizedText(
             language,
-            "Connect Bluetooth/USB/Wi-Fi adapters, choose Vehicle & Protocol Profiles, import .adx or OBDb JSON custom sensors, set units & language (EN/ID), compact SQLite storage, and install verified GitHub updates directly in-app.",
-            "Hubungkan adaptor Bluetooth/USB/Wi-Fi, ganti Profil Mobil/Protokol, impor sensor tambahan (.adx / OBDb JSON), atur satuan (°C/km/h), rapikan memori SQLite, dan cek update resmi lewat GitHub."
+            "Connect Bluetooth/USB/Wi-Fi adapters (including ELM327 USB and Raw FTDI for USB K-Line or GM ALDL), choose Vehicle & Protocol Profiles, import .adx or OBDb JSON custom sensors, set units (°C/km/h/AFR-lambda) & language (EN/ID), compact SQLite storage, and install verified GitHub updates.",
+            "Hubungkan adaptor Bluetooth/USB/Wi-Fi (termasuk ELM327 USB dan Raw FTDI untuk USB K-Line Langsung atau Opel Blazer), atur Profil Mobil/Protokol, impor .adx / OBDb JSON, ubah satuan (°C/km/h/AFR-lambda), padatkan SQLite, dan cek update resmi GitHub."
         )
     ),
     FeatureGuideItem(
@@ -516,13 +526,15 @@ internal fun howToUseSteps(language: AppLanguage): List<HowToStepSpec> = listOf(
             listOf(
                 "Mobil modern 2005+: biarkan Profil Kendaraan pada 'Standar OBD-II Otomatis'.",
                 "Mobil Jepang 2000-2013 (Avanza/Innova/Xenia/Vios/Swift awal): ubah Profil Protokol ke JOBD yang sesuai.",
-                "Izinkan akses Bluetooth / Perangkat Terdekat / Lokasi agar Android dapat memindai adaptor BT atau BLE."
+                "Kabel USB OTG: pakai 'ELM327 USB' untuk adaptor USB ELM327; pakai 'Raw FTDI' lalu pilih 'USB K-Line Langsung' (motor Honda/K-Line, Baud Otomatis = 10400 bps) atau 'Opel Blazer / GM ALDL' (8192 bps).",
+                "Izinkan akses Bluetooth / Perangkat Terdekat / Lokasi atau izin USB saat diminta Android."
             )
         } else {
             listOf(
                 "Modern 2005+ cars: leave Vehicle & Protocol Profile on 'Standard OBD-II Auto'.",
                 "2000-2013 Japanese JOBD cars: pick the matching JOBD preset under Settings -> Vehicle & Protocol Profile.",
-                "Grant Bluetooth / Nearby Devices permission on Android when prompted so pairing succeeds."
+                "USB OTG cables: keep 'ELM327 USB' for ELM327 USB dongles; switch to 'Raw FTDI' and pick 'Direct USB K-Line' (Baud Auto uses 10400 bps) or 'Opel Blazer / GM ALDL' (8192 bps) for dumb FTDI interfaces.",
+                "Grant Bluetooth / Nearby Devices or USB permission on Android when prompted."
             )
         },
         tip = localizedText(
@@ -668,6 +680,19 @@ internal fun howToUseTroubleshooting(language: AppLanguage): List<Troubleshootin
             language,
             "This is normal on many vehicles. Physical TCM scan checks standard CAN addresses (7E1/7E9 or 18DA18F1). Many automatic cars place gearbox fault codes inside the main ECM (7E8), manual cars do not have a TCM, and some manufacturers use non-standard CAN headers, dual-wire MS-CAN, or a Security Gateway (SGW).",
             "Hal ini wajar pada banyak mobil. Pindai TCM fisik memeriksa alamat standar CAN (7E1/7E9 atau 18DA18F1). Banyak mobil matic menggabungkan kode error transmisi ke dalam ECM utama (7E8), mobil manual tidak memiliki modul TCM, atau pabrikan memakai alamat khusus / Security Gateway (SGW)."
+        )
+    ),
+    TroubleshootingGuideItem(
+        id = "raw_ftdi_kline",
+        title = localizedText(
+            language,
+            "Raw FTDI USB K-Line setup (Honda Beat FI / Vario / KWP2000)",
+            "Cara pakai kabel USB FTDI K-Line (Honda Beat FI / motor & mobil K-Line)"
+        ),
+        solution = localizedText(
+            language,
+            "Open Settings -> USB OTG -> switch from ELM327 USB to Raw FTDI -> choose Direct USB K-Line -> keep Baud Rate on Auto (automatically locks 10400 bps; Vehicle Profile can stay on Auto too). On Connect, the app probes ISO-14230 functional 0x33, Honda PGM-FI 70ms wake, physical ECUs (0x11/0x10/0x12), and Mode 21 in order. Important: use ELM327 USB mode if your USB cable has an ELM327 chip, and use an ELM327 v1.5 adapter for strict 5-baud-only ECUs.",
+            "Buka Pengaturan -> USB OTG -> ganti ELM327 USB ke Raw FTDI -> pilih USB K-Line Langsung -> biarkan Baud Rate di Otomatis (otomatis memakai 10400 bps; Profil Utama tetap Auto juga aman). Saat disambungkan, aplikasi mencoba berurutan ISO-14230 0x33, Honda PGM-FI 70ms wake, ECU fisik 0x11/0x10/0x12, lalu fallback Mode 21. Catatan: jangan aktifkan Raw FTDI jika kabel USB Anda ber-chip ELM327, dan ECU 5-baud-only murni tetap disarankan memakai ELM327 v1.5."
         )
     ),
     TroubleshootingGuideItem(
@@ -1036,14 +1061,14 @@ fun HowToUseScreen(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = kiviText("Tips When Buying an Adapter", "Tips Memilih Adaptor ELM327"),
+                        text = kiviText("Tips When Buying an Adapter", "Tips Memilih Adaptor"),
                         style = KiviTypography.cardTitle,
                         color = colors.accentHighlight
                     )
                     Text(
                         text = kiviText(
-                            "For reliable readings on CAN and Japanese JOBD cars, choose an ELM327 v1.5 adapter with a genuine PIC18F25K80 chip. Avoid very cheap v2.1 clones that drop commands or return NO DATA. Opel Blazer ALDL requires a USB FTDI cable instead.",
-                            "Agar pembacaan stabil di mobil modern maupun JOBD Jepang, pilih adaptor ELM327 v1.5 chip PIC18F25K80 asli. Hindari versi kloningan v2.1 murah yang sering error atau gagal baca ECU. Khusus Opel Blazer wajib memakai kabel USB FTDI ALDL."
+                            "For reliable readings on CAN and Japanese JOBD cars, choose an ELM327 v1.5 adapter with a genuine PIC18F25K80 chip. Avoid very cheap v2.1 clones that drop commands or return NO DATA. Opel Blazer ALDL uses a USB FTDI ALDL cable, while Honda PGM-FI / dumb K-Line uses a USB FTDI KKL cable under Raw FTDI -> Direct USB K-Line.",
+                            "Untuk mobil modern maupun JOBD Jepang, pilih adaptor ELM327 v1.5 chip PIC18F25K80 asli dan hindari kloningan v2.1 murah yang sering putus atau NO DATA. Opel Blazer memakai kabel USB FTDI ALDL, sedangkan motor Honda PGM-FI / K-Line langsung memakai kabel USB FTDI KKL (mode Raw FTDI -> USB K-Line Langsung)."
                         ),
                         style = KiviTypography.caption,
                         color = colors.textSecondary

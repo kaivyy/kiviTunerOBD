@@ -9,7 +9,7 @@
 All user-entered and diagnostic data stays strictly in the application's private Android sandbox:
 
 1. **Jetpack DataStore Preferences (`kivitunerobd_preferences`)**
-   - Accent theme preset, measurement units (km/h vs mph, C vs F, kPa vs psi, km vs mi), preferred OBD protocol code, live polling rate preset, multi-PID batching toggle, pinned PIDs, and retention policy.
+   - Accent theme preset, measurement units (km/h vs mph, C vs F, kPa vs psi, km vs mi, AFR vs lambda), preferred OBD protocol code, live polling rate preset, multi-PID batching toggle, pinned PIDs, and retention policy.
 2. **Local SQLite WAL Database (`kivituner_obd.db`)**
    - Vehicle Garage entries (manufacturer, model, year, engine notes, and optional VIN / Calibration ID / CVN read from ECU Mode 09).
    - Paired/used OBD adapter descriptors (transport type, display name, MAC/VID:PID/host, firmware string).

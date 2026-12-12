@@ -7,7 +7,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-API%2024%2B%20(Target%2035)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin 2.2.21](https://img.shields.io/badge/Kotlin-2.2.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202026.06.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![Version 0.2.3](https://img.shields.io/badge/Release-v0.2.3-9560F5?style=flat-square)](CHANGELOG.md)
+[![Version 0.2.4](https://img.shields.io/badge/Release-v0.2.4-9560F5?style=flat-square)](CHANGELOG.md)
 [![Android CI](https://img.shields.io/badge/GitHub%20Actions-CI%20%26%20Release-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/android_release.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 
@@ -47,7 +47,7 @@
 - **4 Hardware Transports + Built-in ECU Simulator**
   - **Bluetooth Classic (SPP / RFCOMM)**: 3-stage socket fallback and connection settling.
   - **BLE GATT**: Unfiltered OBD discovery supporting `FFF0`, `FFE0`, `FF00`, `18F0`, `ISSC`, and Nordic UART profiles with MTU 247 negotiation.
-  - **USB OTG Serial**: Native Android USB Host driver for FTDI, CP210x, CH340/CH341, PL2303, and CDC-ACM cables with `ATI` auto-baud probing and persisted baud rate & wire mode (`ELM327`, `GM ALDL 8192`, `Direct K-Line`) across restarts.
+  - **USB OTG Serial**: Native Android USB Host driver for FTDI (`2 ms` hardware latency timer), CP210x, CH340/CH341, PL2303, and CDC-ACM cables with `ATI` auto-baud probing, direct raw serial mode (`Baud = Auto` defaults to the selected cable profile baud), and persisted baud rate & wire mode (`ELM327`, `GM ALDL 8192`, `Direct USB K-Line`) across restarts.
   - **Wi-Fi TCP & DoIP**: Connects to `192.168.0.10:35000` (and persisted custom `host:port` endpoints) explicitly bound to `TRANSPORT_WIFI` so cellular data stays active without breaking OBD sockets, plus DoIP (`ISO 13400-2`) UDP/TCP `13400` transport.
   - **Connection Diagnostics & Simulator**: Inspects adapter firmware, OBD Pin-16 voltage, responding ECUs, ATQQ clone behavior, AT command traces, plus 10 virtual profiles (`CAN 11-bit Live Drive`, `CAN 29-bit`, `Legacy ISO 9141-2`, `Low Pin-16 Voltage`, `Fake-OK Clone`, `JOBD K-Line`, `UDS / EV BMS`, `Opel Blazer GM ALDL 8192`, `Heavy-Duty J1939 Diesel`, `Motorcycle Euro 5 / K-Line`).
   - **Complete Generic OBD-II + Read-Only CAN TCM Diagnostics (Modes 01 to 0A)**
@@ -56,16 +56,16 @@
     - Read-only **Direct CAN TCM Scan** (`7E1 -> 7E9`, `18DA18F1 -> 18DAF118`, Mode `03`/`07`/`0A` + Default-Session UDS `19 02` with NRC `0x31` fallback, strict non-TCM filter, and `NonCancellable` ECM header restoration).
     - Mode `02` Freeze Frame snapshot, Mode `01` (`0101` / `0141`) Spark & Compression Readiness, Mode `06` On-Board Monitors, Mode `05` Legacy O2 Tests, and Mode `09` VIN / Calibration ID / CVN / ECU Name / IPT counters.
 - **Multi-Vehicle Protocols & Custom Definitions**
-  - **JDM JOBD** (`Mode 21`/`13`/`18`, with `21 00`/`21 01` decoding and automatic Suzuki Pin 7 K-Line header probing: `8112F1`, `8111F1`, `8110F1`, `C133F1`, KWP 5-baud `ATIIA13`/`8113F1`, ISO 9141-2 `686AF1`), **UDS ISO 14229 & EV/BMS** (`0x10`/`0x22`/`0x19 02`/`0x14`/`0x3E`), **GM ALDL 8192** (Opel Blazer Mode `01` telemetry + fault masks), **SAE J1939-73** (`DM1`/`DM2` SPN/FMI heavy-duty diesel), **Direct USB K-Line** (KWP2000 fast init with serial break support), and **DoIP ISO 13400-2**. Note: legacy Pin 9-only SDL (`5V`) vehicles without Pin 7 K-Line are physically unsupported by standard ELM327 transceivers.
+  - **JDM JOBD & Direct USB K-Line**: **JDM JOBD** (`Mode 21`/`13`/`18`, with `21 00`/`21 01` decoding and automatic Suzuki Pin 7 K-Line header probing: `8112F1`, `8111F1`, `8110F1`, `C133F1`, KWP 5-baud `ATIIA13`/`8113F1`, ISO 9141-2 `686AF1`), **UDS ISO 14229 & EV/BMS** (`0x10`/`0x22`/`0x19 02`/`0x14`/`0x3E`), **GM ALDL 8192** (Opel Blazer Mode `01` telemetry + fault masks), **SAE J1939-73** (`DM1`/`DM2` SPN/FMI heavy-duty diesel), **Direct USB K-Line (`Raw FTDI`)** (universal staged fast-init probing ISO-14230 functional `0x33`, Honda PGM-FI Keihin `70ms/120ms` live tables `0x17`/`0x11`/`0x10` & blink DTCs `0x74`/`0x73`/`0x60`, ISO-14230 physical `0x11`/`0x10`/`0x12`, plus core Mode `01` & Mode `21` fallbacks), and **DoIP ISO 13400-2**. Note: legacy Pin 9-only SDL (`5V`) vehicles without Pin 7 K-Line are physically unsupported by standard ELM327 transceivers, and strict 5-baud-only ECUs remain scoped to `ELM327 v1.5` (`PIC18F25K80`).
   - Manufacturer-specific capabilities depend on the ECU, model year, connector, and adapter. Suzuki Mode 21 layouts are covered by scripted tests. Vehicle validation is tracked in the [adapter report](docs/hardware/adapter_connectivity_report.md).
   - Import read-only TunerPro `.adx` XML files and `OBDb` JSON signalsets (up to 512 KB), then select the profile to activate it.
 - **Oscilloscope Live Telemetry, Adaptive Polling, In-App Updater & Offline Storage**
-  - `List` (Min / Avg / Max + smooth sparklines), `Graph` (oscilloscope chart with `Split Lanes` / `Overlay`, zero-phase Gaussian + Fritsch-Carlson `Smooth` / raw `Sharp`, synchronized `15s`/`30s`/`60s`/`All` time zoom backed by a 70s timed ring buffer, unit-aware `minSpan` scaling, display bucket downsampling, and drag-to-inspect crosshair showing exact raw ECU readings), `Gauge` (arc/bar), and `Record` views with priority PID pinning, CAN batching, `3.5s` K-Line poll resilience, and automatic single-ECU `ATST` fast-timer tuning with safe fallback.
+  - `List` (Min / Avg / Max + smooth sparklines), `Graph` (oscilloscope chart with `Split Lanes` / `Overlay`, zero-phase Gaussian + Fritsch-Carlson `Smooth` / raw `Sharp`, synchronized `15s`/`30s`/`60s`/`All` time zoom backed by a 70s timed ring buffer, unit-aware `minSpan` scaling, display bucket downsampling, and drag-to-inspect crosshair showing exact raw ECU readings), `Gauge` (arc/bar), and `Record` views with live **Air-Fuel Ratio (`AFR` / `lambda`)** (`0x24..0x2B` wideband O2 priority with `0x44` commanded fallback, plus configurable `Air / Fuel` units), priority PID pinning, CAN batching, `3.5s` K-Line poll resilience, and automatic single-ECU `ATST` fast-timer tuning with safe fallback.
   - Native Android SQLite WAL database (`kivituner_obd.db`, Schema v3 anti-bloat) with `auto_vacuum = INCREMENTAL`, 4 MB WAL checkpoint cap, 500 ms same-value telemetry dedup, auto-retention pruning, timeline playback (`1x`/`2x`/`4x`), and aligned CSV exports via Android Storage Access Framework (SAF).
   - **GitHub Releases In-App Updater** (`Settings -> App Updates`): toggleable auto-check, strict HTTPS GitHub host allowlist, manual redirect validation, 50 MB cap, fail-closed `SHA-256` verification against `SHA256SUMS.txt`, and scoped `FileProvider` APK installer for Android 7-15.
 - **Bilingual UI & Beginner-Friendly In-App Guide**
   - Instant switching between **English** and **Bahasa Indonesia**, persisted durably in SQLite (`app_settings` table) across app restarts.
-  - 5-tab **How to Use / Panduan Penggunaan** guide (`Quick Start` with native Compose `Canvas` diagrams, `Glossary & Ranges` covering `P/C/B/U` code letters and typical gasoline sensor ranges, `App Menus`, `Vehicles`, and 7 interactive `Troubleshooting` FAQs).
+  - 5-tab **How to Use / Panduan Penggunaan** guide (`Quick Start` with native Compose `Canvas` diagrams, `Glossary & Ranges` covering `P/C/B/U` code letters and 7 typical gasoline sensor ranges including `AFR / Lambda`, `App Menus`, `Vehicles`, and 8 interactive `Troubleshooting` FAQs including `Raw FTDI` USB K-Line & GM ALDL setups).
 
 ---
 
@@ -112,7 +112,7 @@ Or run Gradle targets directly:
 This repository includes preconfigured GitHub Actions workflows so compact R8-shrunk APKs are built automatically with no credentials stored in Git:
 
 - **CI Workflow** ([`.github/workflows/android_ci.yml`](.github/workflows/android_ci.yml)): Runs source hygiene, secret/path leak checks, JVM unit tests, Android Lint, and builds debug + release APKs on every push/PR to `main`.
-- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.2.3`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
+- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.2.4`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
 
 ### Setting Up Release Signing Safely (Optional but Recommended)
 

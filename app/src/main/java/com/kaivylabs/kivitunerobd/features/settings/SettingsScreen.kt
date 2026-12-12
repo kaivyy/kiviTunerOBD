@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.kaivylabs.kivitunerobd.BuildConfig
 import com.kaivylabs.kivitunerobd.core.model.AccentPreset
+import com.kaivylabs.kivitunerobd.core.model.AirFuelUnit
 import com.kaivylabs.kivitunerobd.core.model.AppLanguage
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
 import com.kaivylabs.kivitunerobd.core.model.DistanceUnit
@@ -305,6 +306,12 @@ fun SettingsScreen(
                 options = DistanceUnit.entries.map { it to it.label },
                 selected = userPreferences.units.distance,
                 onSelect = { unit -> scope.launch { preferencesStore.setDistanceUnit(unit) } }
+            )
+            UnitToggleRow(
+                label = kiviText("Air / Fuel", "Udara / BBM"),
+                options = AirFuelUnit.entries.map { it to it.label },
+                selected = userPreferences.units.airFuel,
+                onSelect = { unit -> scope.launch { preferencesStore.setAirFuelUnit(unit) } }
             )
         }
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.4] - 2026-12-12 (Direct USB K-Line / Honda PGM-FI, Live AFR Monitoring & Raw FTDI Auto Mode)
+
+### Added
+- **Honda PGM-FI / Keihin Direct USB K-Line Support (`RawKlineProtocols`, `RawSerialProtocolBridge`, `DiagnosticService`)**: Added clean-room `HondaKeihin` framing (`70ms` low / `120ms` high break pulse, `FE 04 72 8C` wakeup, `72 05 00 F0 99` init, `65ms`-cached live table reads `0x17`/`0x11`/`0x10` mapped to standard Mode `01` PIDs, and Honda blink-code read/clear `0x74`/`0x73`/`0x60`) so Honda Beat FI (K81/K25), Vario, and Scoopy ECUs work over direct FTDI KKL USB cables.
+- **Air-Fuel Ratio (`AFR` / `lambda`) Live Telemetry (`ConnectionState`, `UserPreferencesStore`, `PidCatalog`, `UnitConverter`, `LivePollingEngine`, `PriorityPollScheduler`, `DashboardScreen`, `SettingsScreen`, `SimulatedElmTransport`)**: Added persistent `AirFuelUnit` (`AFR` = `lambda * 14.7` and `lambda`), Settings `Air / Fuel` toggle, `PidCatalog.EXT_COMPUTED_AFR` (`0x1009`) prioritizing wideband O2 lambda (`0x24..0x2B`) with commanded lambda (`0x44`) fallback, `DASHBOARD_PIDS` polling for `0x24`/`0x25`/`0x44`, Dashboard extended AFR card with chart hints, and dynamic simulator `0120` (`0x90` bitmap) / `0124` / `0144` telemetry.
+- **Synced Bilingual Guide (`HowToUseScreen`)**: Updated `Quick Start` Step `03`, `Normal Ranges` (`afr_lambda`), `App Menus`, `Motorcycles`, `Adapter Buying Tips`, and `Troubleshooting` (`raw_ftdi_kline`) across English and Indonesian without em dashes.
+
+### Improved & Fixed
+- **Universal `Raw FTDI` + `Auto` Initialization & Mode `21` Fallback (`RawSerialProtocolBridge`, `Elm327Initializer`, `LivePollingEngine`, `DiagnosticService`, `UsbSerialTransport`, `AdditionalTransportDialogs`, `AppContainer`)**:
+  - Dropped FTDI hardware latency timer from `16 ms` to `2 ms` (`REQ_OUT_VENDOR 0x09`) for responsive K-Line packet turnaround.
+  - Staged universal `RAW_KLINE_DIRECT` discovery: ISO-14230 functional `0x33` (`25ms/25ms`) -> Honda PGM-FI (`70ms/120ms`) -> ISO-14230 physical `0x11`/`0x10`/`0x12` (`25ms/25ms`), followed by core Mode `01` or JOBD Mode `21` live-polling and KWP DTC (`13`/`1800FF00`/`14FF00`) fallbacks when `0100`/`03`/`04` are unsupported.
+  - Preserved universal `Raw FTDI` operation when `Baud Rate` or `Vehicle Profile` is set to `Auto` (`selectedBaud == null` resolves directly to `rawProfileChoice.defaultBaud`, `transportFactory` guards against `OBD2_AUTO` misrouting, and `UsbOtgScreen` shows accurate profile baud hints).
+
+### Verified
+- Local Gradle verification passed with `37` test suites (`176` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 6`, `versionName = "0.2.4"`).
+
 ## [0.2.3] - 2026-12-12 (K-Line Live Polling Resilience, Fast Single-ECU ATST, Error Visibility & Suzuki KWP2000 Hardening)
 
 ### Fixed

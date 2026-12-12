@@ -32,11 +32,11 @@
 - **Zero-Allocation Hot-Path Polling**: `LivePollingEngine` uses `O(1)` `LiveTelemetryStore.hasReading(pid)` checks, `3.5s` K-Line headroom, and automatic single-ECU `ATST` response timer tuning (`ATST28` / `ATST18` with automatic fallback to baseline `ATST62` / `ATST32` on timeouts or repeated misses) while skipping redundant `3E` tester-present frames during active Mode `21xx` polling.
 - **SQLite Anti-Bloat (Schema v3)**: `KiviDatabaseHelper` configures `auto_vacuum = INCREMENTAL`, caps WAL growth (`journal_size_limit = 4 MB`, periodic checkpointing), applies 500 ms identical-value telemetry deduplication in `TelemetrySessionRecorder`, and runs `DataRetentionPolicy` pruning cleanly without blocking live polling.
 
-## 3. Verification Posture (`v0.2.3`)
+## 3. Verification Posture (`v0.2.4`)
 
 Verified via `./scripts/development/verify_local.sh`:
 
 - **Source Hygiene & Leak Checks**: `0` em dashes, `0` NUL bytes, `0` unresolved `TODO`/`FIXME` placeholders in `app/src`, and `0` local workstation paths, private keys, or secret tokens in tracked files.
-- **Unit Tests (`testDebugUnitTest`)**: `37` suites / `173` JVM unit tests covering J2012 DTC, Mode 01-0A, Suzuki / legacy K-Line KWP2000 framing, header probing, and adaptive `ATST` fast-timer fallback, Read-Only CAN TCM scan, ISO-TP fuzzer, multi-vehicle protocols (JOBD, UDS/EV, GM ALDL, J1939, Direct K-Line, DoIP, OBDb/.adx), transports, persistent transport settings, SQLite anti-bloat, oscilloscope chart math, in-app GitHub updater, UI typography, and bilingual beginner guide/localization.
+- **Unit Tests (`testDebugUnitTest`)**: `37` suites / `176` JVM unit tests covering J2012 DTC, Mode 01-0A, Suzuki / legacy K-Line KWP2000 framing, header probing, adaptive `ATST` fast-timer fallback, Honda PGM-FI Keihin (`Raw FTDI` `70ms/120ms`) & universal ISO-14230 / Mode `21` fallback, dynamic `AFR` / `lambda` (`0124`/`0144` on Dashboard & Live Data), Read-Only CAN TCM scan, ISO-TP fuzzer, multi-vehicle protocols (JOBD, UDS/EV, GM ALDL, J1939, Direct K-Line, DoIP, OBDb/.adx), transports, persistent transport settings, SQLite anti-bloat, oscilloscope chart math, in-app GitHub updater, UI typography, and bilingual beginner guide/localization.
 - **Android Lint (`lintDebug`)**: `0` errors.
 - **Release Optimization**: R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), locale filtering (`en`, `in`, `id`), and META-INF trimming keep release APKs compact (~1.9 MB).

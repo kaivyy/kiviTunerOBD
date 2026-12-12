@@ -1,5 +1,6 @@
 package com.kaivylabs.kivitunerobd.diagnostic.pid
 
+import com.kaivylabs.kivitunerobd.core.model.AirFuelUnit
 import com.kaivylabs.kivitunerobd.core.model.DistanceUnit
 import com.kaivylabs.kivitunerobd.core.model.PressureUnit
 import com.kaivylabs.kivitunerobd.core.model.SpeedUnit
@@ -71,7 +72,10 @@ object UnitConverter {
             DistanceUnit.KM -> value to DistanceUnit.KM.label
             DistanceUnit.MILES -> (value * 0.6213711922) to DistanceUnit.MILES.label
         }
-        UnitKind.LAMBDA -> value to "lambda"
+        UnitKind.LAMBDA -> when (prefs.airFuel) {
+            AirFuelUnit.AFR -> (value * 14.7) to AirFuelUnit.AFR.label
+            AirFuelUnit.LAMBDA -> value to AirFuelUnit.LAMBDA.label
+        }
         UnitKind.FUEL_RATE_LH -> value to "L/h"
         UnitKind.TORQUE_NM -> value to "Nm"
         UnitKind.CURRENT_MA -> value to "mA"
@@ -95,7 +99,7 @@ object UnitConverter {
         UnitKind.MAF_GS -> 5f to 0f
         UnitKind.VOLTAGE -> 1.6f to 0f
         UnitKind.TIMING_DEG -> 10f to null
-        UnitKind.LAMBDA -> 0.2f to 0f
+        UnitKind.LAMBDA -> if (prefs.airFuel == AirFuelUnit.AFR) 3.0f to 8.0f else 0.2f to 0f
         UnitKind.FUEL_RATE_LH -> 4f to 0f
         UnitKind.TORQUE_NM -> 40f to null
         UnitKind.CURRENT_A -> 10f to null

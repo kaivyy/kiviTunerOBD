@@ -398,6 +398,8 @@ class UsbSerialTransport(
                 conn.controlTransfer(REQ_OUT_VENDOR, 0x00, 0x0002, 0, null, 0, CTRL_TIMEOUT_MS)
                 conn.controlTransfer(REQ_OUT_VENDOR, 0x04, 0x0008, 0, null, 0, CTRL_TIMEOUT_MS)
                 conn.controlTransfer(REQ_OUT_VENDOR, 0x01, 0x0303, 0, null, 0, CTRL_TIMEOUT_MS)
+                // Lower FTDI latency timer from default 16ms to 2ms for crisp K-Line turnaround.
+                conn.controlTransfer(REQ_OUT_VENDOR, 0x09, 0x0002, 0, null, 0, CTRL_TIMEOUT_MS)
             }
             UsbChipFamily.CP210X -> {
                 // Enable UART (IFC_ENABLE = 1), 8N1, DTR + RTS.

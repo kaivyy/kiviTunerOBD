@@ -1,5 +1,6 @@
 package com.kaivylabs.kivitunerobd.diagnostic.pid
 
+import com.kaivylabs.kivitunerobd.core.model.AirFuelUnit
 import com.kaivylabs.kivitunerobd.core.model.PressureUnit
 import com.kaivylabs.kivitunerobd.core.model.SpeedUnit
 import com.kaivylabs.kivitunerobd.core.model.TemperatureUnit
@@ -100,6 +101,19 @@ class PidCatalogTest {
         assertEquals(80.0, decodeSingle(0x5B, "7E8 03 41 5B CC"), 0.5)
         // 015D Fuel Injection Timing: 69 00 -> 0.0 deg
         assertEquals(0.0, decodeSingle(0x5D, "7E8 04 41 5D 69 00"), 0.01)
+
+        // Default AFR unit converts equivalence ratio lambda (1.0 -> 14.7 AFR, 0.85 -> 12.495 AFR)
+        val (afrVal, afrUnit) = UnitConverter.convert(1.0, UnitKind.LAMBDA, UnitPreferences())
+        assertEquals(14.7, afrVal, 0.001)
+        assertEquals("AFR", afrUnit)
+
+        val (lambdaVal, lambdaUnit) = UnitConverter.convert(
+            0.85,
+            UnitKind.LAMBDA,
+            UnitPreferences(airFuel = AirFuelUnit.LAMBDA)
+        )
+        assertEquals(0.85, lambdaVal, 0.001)
+        assertEquals("lambda", lambdaUnit)
     }
 
     private fun decodeSingle(pid: Int, rawLine: String): Double {

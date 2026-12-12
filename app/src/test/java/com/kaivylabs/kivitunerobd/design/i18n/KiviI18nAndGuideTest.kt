@@ -159,8 +159,9 @@ class KiviI18nAndGuideTest {
 
         val faqEn = howToUseTroubleshooting(AppLanguage.ENGLISH)
         val faqId = howToUseTroubleshooting(AppLanguage.INDONESIAN)
-        assertEquals(7, faqEn.size)
-        assertEquals(7, faqId.size)
+        assertEquals(8, faqEn.size)
+        assertEquals(8, faqId.size)
+        assertTrue("raw_ftdi_kline" in faqEn.map { it.id })
         faqEn.zip(faqId).forEach { (en, id) ->
             assertEquals(en.id, id.id)
             assertNotEquals(en.title, id.title)
@@ -183,8 +184,9 @@ class KiviI18nAndGuideTest {
 
         val rangesEn = howToUseNormalRanges(AppLanguage.ENGLISH)
         val rangesId = howToUseNormalRanges(AppLanguage.INDONESIAN)
-        assertEquals(6, rangesEn.size)
-        assertEquals(6, rangesId.size)
+        assertEquals(7, rangesEn.size)
+        assertEquals(7, rangesId.size)
+        assertTrue("afr_lambda" in rangesEn.map { it.id })
         rangesEn.zip(rangesId).forEach { (en, id) ->
             assertEquals(en.id, id.id)
             assertTrue(en.label.isNotBlank() && id.label.isNotBlank())

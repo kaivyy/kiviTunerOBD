@@ -425,12 +425,12 @@ object PidCatalog {
         ),
         PidDefinition(
             pid = 0x44,
-            name = "Commanded Air-Fuel Equivalence Ratio",
-            shortName = "LAMBDA",
+            name = "Commanded Air-Fuel Ratio (Lambda)",
+            shortName = "CMD AFR",
             category = PidCategory.AIR_FUEL,
             unitKind = UnitKind.LAMBDA,
             expectedDataBytes = 2,
-            decimals = 3,
+            decimals = 2,
             minValue = 0.0,
             maxValue = 2.0,
             decode = { b -> u16(b, 0) * 2.0 / 65536.0 }
@@ -638,6 +638,7 @@ object PidCatalog {
         extendedPid(EXT_EV_PACK_TEMP, "HV Battery Pack Temperature", "HV TEMP", PidCategory.EV_BATTERY, UnitKind.TEMP_C, 1, -40.0, 95.0),
         extendedPid(EXT_EV_CELL_MAX, "HV Max Cell Voltage", "CELL MAX", PidCategory.EV_BATTERY, UnitKind.VOLTAGE, 3, 2.5, 4.5),
         extendedPid(EXT_EV_CELL_MIN, "HV Min Cell Voltage", "CELL MIN", PidCategory.EV_BATTERY, UnitKind.VOLTAGE, 3, 2.5, 4.5),
+        extendedPid(EXT_COMPUTED_AFR, "Air-Fuel Ratio (AFR)", "AFR", PidCategory.AIR_FUEL, UnitKind.LAMBDA, 2, 0.5, 2.0),
         // GM ALDL / Opel Blazer (OBD-I 8192 baud) extended channels
         extendedPid(EXT_ALDL_IAC_STEPS, "Idle Air Control Position", "IAC", PidCategory.OEM_ENHANCED, UnitKind.STEPS, 0, 0.0, 255.0),
         extendedPid(EXT_ALDL_O2_VOLTAGE, "ALDL Oxygen Sensor", "ALDL O2", PidCategory.OEM_ENHANCED, UnitKind.VOLTAGE, 3, 0.0, 1.1),
@@ -658,6 +659,7 @@ object PidCatalog {
     const val EXT_EV_PACK_TEMP = 0x1006
     const val EXT_EV_CELL_MAX = 0x1007
     const val EXT_EV_CELL_MIN = 0x1008
+    const val EXT_COMPUTED_AFR = 0x1009
 
     const val EXT_ALDL_IAC_STEPS = 0x2001
     const val EXT_ALDL_O2_VOLTAGE = 0x2002

@@ -799,13 +799,74 @@ class Elm327Initializer(
         val lines = ElmResponseNormalizer.normalizeLines(raw, probeCmd)
         val err = ElmResponseNormalizer.classifyAdapterError(lines, raw)
         if (err != null || lines.isEmpty()) {
+            if (config.vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
+                when (val core = probeCoreMode01Pids(ProtocolFamily.LEGACY, steps)) {
+                    is CorePidProbeResult.Fatal -> return core.outcome
+                    is CorePidProbeResult.Success -> {
+                        val atdpRaw = runOptionalAt("ATDP", steps) ?: fallbackLabel
+                        onStateChange(ConnectionState.VehicleBusDetected(atdpRaw))
+                        return finishReady(
+                            firmwareId, deviceDesc, batteryVoltage,
+                            ObdProtocol.ISO_14230_4_KWP_FAST, atdpRaw,
+                            core.pids, core.ecus, voltageWarning, steps, onStateChange, activeExtraCommands
+                        )
+                    }
+                    CorePidProbeResult.Empty -> {
+                        tryMode21Probe(
+                            steps = steps,
+                            firmwareId = firmwareId,
+                            deviceDesc = deviceDesc,
+                            batteryVoltage = batteryVoltage,
+                            voltageWarning = voltageWarning,
+                            onStateChange = onStateChange,
+                            activeExtraCommands = activeExtraCommands,
+                            fallbackKwp = ObdProtocol.ISO_14230_4_KWP_FAST,
+                            runFastInit = false
+                        )?.let { return it }
+                    }
+                }
+            }
             return ObdOutcome.NoData("$raw\nEnsure direct FTDI cable is attached to the vehicle diagnostic pin with ignition ON.")
         }
         val ecus = if (config.vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
             val messages = IsoTpReassembler.parseCompleteMessages(lines, ProtocolFamily.LEGACY)
-            IsoTpReassembler.extractNegativeResponse(messages, 0x01)?.let { return it }
-            messages.filter { it.payload.size >= 6 && it.payload[0] == 0x41.toByte() && it.payload[1] == 0.toByte() }
+            val nrc = IsoTpReassembler.extractNegativeResponse(messages, 0x01)
+            if (nrc != null) {
+                tryMode21Probe(
+                    steps = steps,
+                    firmwareId = firmwareId,
+                    deviceDesc = deviceDesc,
+                    batteryVoltage = batteryVoltage,
+                    voltageWarning = voltageWarning,
+                    onStateChange = onStateChange,
+                    activeExtraCommands = activeExtraCommands,
+                    fallbackKwp = ObdProtocol.ISO_14230_4_KWP_FAST,
+                    runFastInit = false
+                )?.let { return it }
+                return nrc
+            }
+            val responding = messages.filter { it.payload.size >= 6 && it.payload[0] == 0x41.toByte() && it.payload[1] == 0.toByte() }
                 .mapTo(linkedSetOf()) { it.ecuAddress }
+            val advertisedPids = SupportedPidDecoder.decodeBitmap(messages, expectedResponseMode = 0x41, blockBasePid = 0x00)
+                .supportedPids
+            if (responding.isNotEmpty() && advertisedPids.isNotEmpty()) {
+                val atdpRaw = runOptionalAt("ATDP", steps) ?: fallbackLabel
+                onStateChange(ConnectionState.VehicleBusDetected(atdpRaw))
+                return finishReady(
+                    firmwareId = firmwareId,
+                    deviceDesc = deviceDesc,
+                    batteryVoltage = batteryVoltage,
+                    protocol = ObdProtocol.ISO_14230_4_KWP_FAST,
+                    protocolDescription = atdpRaw,
+                    supportedPids = advertisedPids,
+                    ecus = responding,
+                    voltageWarning = voltageWarning,
+                    steps = steps,
+                    onStateChange = onStateChange,
+                    negotiatedInitCommands = activeExtraCommands
+                )
+            }
+            responding
         } else {
             lines.mapNotNullTo(linkedSetOf()) { line ->
                 if (!line.startsWith("ALDL ")) return@mapNotNullTo null

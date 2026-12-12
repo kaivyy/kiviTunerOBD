@@ -210,8 +210,8 @@ enum class VehicleProtocolProfile(
         )
         RAW_KLINE_DIRECT -> localizedText(
             language,
-            "Direct KWP2000 fast init using a USB KKL interface with serial break support.",
-            "KWP2000 fast init langsung lewat antarmuka USB KKL yang mendukung serial break."
+            "Direct ISO-14230 KWP2000 & Honda PGM-FI Keihin (Beat/Vario/CB) K-Line over USB FTDI/KKL at 10400 baud.",
+            "KWP2000 ISO-14230 & Honda PGM-FI Keihin (Beat FI/Vario/CB) langsung lewat kabel USB FTDI KKL 10400 baud."
         )
         DOIP_ETHERNET_UDS -> localizedText(
             language,

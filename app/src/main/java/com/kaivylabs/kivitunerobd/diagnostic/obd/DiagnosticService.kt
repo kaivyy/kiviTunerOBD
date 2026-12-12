@@ -16,6 +16,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.protocol.J1939DecodeResult
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.J1939Decoder
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.JobdMode21Engine
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.ProtocolGroup
+import com.kaivylabs.kivitunerobd.diagnostic.protocol.RawKlineProtocols
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.UdsAndZevEngine
 import com.kaivylabs.kivitunerobd.diagnostic.protocol.VehicleProtocolProfile
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessDecoder
@@ -129,9 +130,16 @@ class DiagnosticService(
 
         val notes = mutableListOf<String>()
 
+        if (vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
+            val rawHonda = queryHondaDirectDtcs(now)
+            if (rawHonda != null) return@withPollingSuspended rawHonda
+        }
+
         val storedOutcome = queryMessages("03", requestedService = 0x03)
         if (storedOutcome !is ObdOutcome.Success) {
-            if (vehicleProfile.group == ProtocolGroup.JOBD_JAPAN && supportsKwpServices &&
+            if ((vehicleProfile.group == ProtocolGroup.JOBD_JAPAN ||
+                    vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) &&
+                supportsKwpServices &&
                 storedOutcome !is ObdOutcome.TransportFailure &&
                 storedOutcome !is ObdOutcome.VehicleUnreachable &&
                 !(storedOutcome is ObdOutcome.Timeout && !storedOutcome.resynced)
@@ -222,7 +230,10 @@ class DiagnosticService(
             val explicitlyUnsupported =
                 (conventional is ObdOutcome.NegativeResponse && conventional.nrc in setOf(0x11, 0x12)) ||
                     (conventional is ObdOutcome.AdapterError && conventional.token == "?")
-            if (vehicleProfile.group == ProtocolGroup.JOBD_JAPAN && supportsKwpServices && explicitlyUnsupported) {
+            if ((vehicleProfile.group == ProtocolGroup.JOBD_JAPAN ||
+                    vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) &&
+                supportsKwpServices && explicitlyUnsupported
+            ) {
                 queryClearAcknowledgements("14FF00", 0x14)
             } else {
                 conventional
@@ -1069,6 +1080,39 @@ class DiagnosticService(
                 milOn = decoded.milOn,
                 ecuReportedDtcCount = null,
                 modeNotes = listOf("GM ALDL 8192 baud Mode 1 malfunction flags (Opel Blazer / Delco)"),
+                scannedAtMs = now
+            )
+        )
+    }
+
+    private suspend fun queryHondaDirectDtcs(now: Long): ObdOutcome<DtcScanResult>? {
+        val rawRes = session.executeRaw("HONDA_DTC", timeoutMs = 4_000L)
+        if (rawRes !is ObdOutcome.Success) {
+            return if (rawRes is ObdOutcome.TransportFailure || (rawRes is ObdOutcome.Timeout && !rawRes.resynced)) {
+                rawRes.asFailure()
+            } else {
+                null
+            }
+        }
+        val lines = ElmResponseNormalizer.normalizeLines(rawRes.value, "HONDA_DTC")
+        if (ElmResponseNormalizer.classifyAdapterError(lines, rawRes.value) != null) return null
+        val dtcLine = lines.firstOrNull { it.startsWith("HONDA_DTC", ignoreCase = true) } ?: return null
+        val hexPart = dtcLine.removePrefix("HONDA_DTC").trim()
+        val stored = if (hexPart.equals("NONE", ignoreCase = true) || hexPart.isEmpty()) {
+            emptyList()
+        } else {
+            val tokens = hexPart.split(Regex("\\s+"))
+            val frame = tokens.mapNotNull { it.takeIf { t -> t.length == 2 }?.toIntOrNull(16)?.toByte() }.toByteArray()
+            RawKlineProtocols.HondaKeihin.decodeDtcFrame(frame, now)
+        }
+        return ObdOutcome.Success(
+            DtcScanResult(
+                stored = stored,
+                pending = emptyList(),
+                permanent = emptyList(),
+                milOn = stored.isNotEmpty(),
+                ecuReportedDtcCount = stored.size,
+                modeNotes = listOf("Honda PGM-FI Keihin 10400 baud K-Line blink table (0x74/0x73)"),
                 scannedAtMs = now
             )
         )

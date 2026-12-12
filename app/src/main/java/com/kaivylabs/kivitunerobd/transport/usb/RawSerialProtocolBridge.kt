@@ -12,6 +12,7 @@ import com.kaivylabs.kivitunerobd.transport.TransportType
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.NonCancellable
@@ -21,16 +22,26 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Pure-Kotlin protocol bridge wrapping a raw USB serial transport ([UsbSerialTransport] or test stub)
- * so non-ELM327 interfaces (GM ALDL 8192 baud for Opel Blazer and Direct USB K-Line KKL/L9637D)
- * speak cleanly through [com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session].
+ * so non-ELM327 interfaces (GM ALDL 8192 baud for Opel Blazer and Direct USB K-Line KKL/L9637D
+ * for ISO 14230 KWP2000 or Honda PGM-FI Keihin motorcycles) speak cleanly through
+ * [com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session].
  */
 class RawSerialProtocolBridge(
     private val rawTransport: ObdTransport,
     private val profile: VehicleProtocolProfile,
     private val customAdx: AdxProfile? = null,
     private val baudRate: Int = customAdx?.baudRate ?: profile.defaultBaud ?: 8192,
-    private val responseTimeoutMs: Long = 1_200L
+    private val responseTimeoutMs: Long = 1_200L,
+    private val breakController: (suspend (Boolean) -> Boolean)? =
+        (rawTransport as? UsbSerialTransport)?.let { usb -> { enabled -> usb.setBreak(enabled) } },
+    private val applyHardwareDelays: Boolean = rawTransport is UsbSerialTransport,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) : ObdTransport {
+
+    private enum class DirectKlineDialect {
+        ISO_14230,
+        HONDA_KEIHIN
+    }
 
     private val _incomingBytes = Channel<ByteArray>(1)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
@@ -49,14 +60,26 @@ class RawSerialProtocolBridge(
 
     private val cmdBuffer = StringBuilder()
 
+    @Volatile
+    private var klineDialect: DirectKlineDialect = DirectKlineDialect.ISO_14230
+
+    @Volatile
+    private var isoTargetAddress: Int = 0x33
+
+    @Volatile
+    private var activeHondaTableId: Int? = null
+
+    private var cachedHondaTelemetry: RawKlineProtocols.HondaKeihin.HondaTableTelemetry? = null
+    private var cachedHondaAtMs: Long = 0L
+
     override suspend fun open() {
         try {
             rawTransport.open()
             if (rawTransport is UsbSerialTransport) {
                 rawTransport.configureBaud(baudRate)
-                if (profile == VehicleProtocolProfile.RAW_KLINE_DIRECT) {
-                    initializeKline(rawTransport)
-                }
+            }
+            if (profile == VehicleProtocolProfile.RAW_KLINE_DIRECT && breakController != null) {
+                initializeKline(breakController)
             }
             isOpen = true
         } catch (error: Exception) {
@@ -65,25 +88,91 @@ class RawSerialProtocolBridge(
         }
     }
 
-    private suspend fun initializeKline(usb: UsbSerialTransport) {
+    private suspend fun initializeKline(setBreakLine: suspend (Boolean) -> Boolean) {
+        suspend fun pauseIfHardware(ms: Long) {
+            if (applyHardwareDelays && ms > 0L) delay(ms)
+        }
+
+        suspend fun tryIso14230Target(targetAddr: Int, timeoutMs: Long): Boolean {
+            val req = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket(targetAddr = targetAddr)
+            val resp = exchangeBinary(req, timeoutMs) { extractKlineReply(it, req, requestedService = 0x81) }
+            if (resp != null && resp.payload.size >= 3 && resp.payload[0] == 0xC1.toByte()) {
+                klineDialect = DirectKlineDialect.ISO_14230
+                isoTargetAddress = targetAddr
+                return true
+            }
+            return false
+        }
+
+        // Let K-Line rest idle high (Tidle) before starting fast-init break timing.
+        pauseIfHardware(RawKlineProtocols.HondaKeihin.IDLE_BEFORE_BREAK_MS)
+
+        // Stage 1: Universal ISO 14230 KWP2000 Direct Fast-Init (25ms low / 25ms high -> functional 0x33).
+        sendFastInitPulse(setBreakLine, lowMs = 25L, highMs = 25L, pause = ::pauseIfHardware)
+        if (tryIso14230Target(0x33, 650L)) return
+
+        // Stage 2: Honda PGM-FI / Keihin K-Line (Beat FI K25/K81, Vario, Scoopy, CB/CBR: 70ms low / 120ms high).
+        pauseIfHardware(RawKlineProtocols.HondaKeihin.IDLE_BEFORE_BREAK_MS)
+        sendFastInitPulse(
+            setBreakLine,
+            lowMs = RawKlineProtocols.HondaKeihin.WAKE_LOW_MS,
+            highMs = RawKlineProtocols.HondaKeihin.WAKE_HIGH_MS,
+            pause = ::pauseIfHardware
+        )
+        // Wakeup FE 04 72 8C may or may not echo an 0E 04 72 7C ack depending on Keihin ROM revision.
+        exchangeBinary(RawKlineProtocols.HondaKeihin.WAKEUP_PACKET, 300L) { raw ->
+            RawKlineProtocols.HondaKeihin.extractReply(
+                raw = raw,
+                request = RawKlineProtocols.HondaKeihin.WAKEUP_PACKET,
+                expectedCommand = 0x72
+            )
+        }
+        pauseIfHardware(100L)
+        val hondaInitResp = exchangeBinary(RawKlineProtocols.HondaKeihin.INIT_PACKET, 700L) { raw ->
+            RawKlineProtocols.HondaKeihin.extractReply(
+                raw = raw,
+                request = RawKlineProtocols.HondaKeihin.INIT_PACKET,
+                expectedCommand = 0x00
+            )
+        }
+        if (hondaInitResp != null) {
+            klineDialect = DirectKlineDialect.HONDA_KEIHIN
+            return
+        }
+
+        // Stage 3: Universal ISO 14230 physical ECM addresses (0x11, 0x10, 0x12) for Asian/Euro K-Line ECUs.
+        pauseIfHardware(RawKlineProtocols.HondaKeihin.IDLE_BEFORE_BREAK_MS)
+        sendFastInitPulse(setBreakLine, lowMs = 25L, highMs = 25L, pause = ::pauseIfHardware)
+        for (physAddr in listOf(0x11, 0x10, 0x12)) {
+            if (tryIso14230Target(physAddr, 320L)) return
+        }
+
+        throw IOException(
+            "No valid KWP2000 or Honda PGM-FI StartCommunication response after fast init " +
+                "(checked ISO-14230 0x33/0x11/0x10/0x12 and Honda K-Line 70ms at ${baudRate}bps)."
+        )
+    }
+
+    private suspend fun sendFastInitPulse(
+        setBreakLine: suspend (Boolean) -> Boolean,
+        lowMs: Long,
+        highMs: Long,
+        pause: suspend (Long) -> Unit
+    ) {
         var breakAsserted = false
         try {
-            withContext(NonCancellable) { breakAsserted = usb.setBreak(true) }
+            withContext(NonCancellable) { breakAsserted = setBreakLine(true) }
             if (!breakAsserted) throw IOException("USB adapter cannot assert the K-Line fast-init break.")
-            delay(25L)
+            pause(lowMs)
         } finally {
             if (breakAsserted) {
                 withContext(NonCancellable) {
-                    if (!usb.setBreak(false)) throw IOException("USB adapter could not release the K-Line fast-init break.")
+                    if (!setBreakLine(false)) throw IOException("USB adapter could not release the K-Line fast-init break.")
                 }
             }
         }
-        delay(25L)
-        val request = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket()
-        val response = exchangeBinary(request, 600L) { extractKlineReply(it, request, requestedService = 0x81) }
-        if (response == null || response.payload.size < 3 || response.payload[0] != 0xC1.toByte()) {
-            throw IOException("No valid KWP2000 StartCommunication response after fast init.")
-        }
+        pause(highMs)
+        drainIncomingBytes()
     }
 
     override suspend fun write(bytes: ByteArray) {
@@ -115,6 +204,7 @@ class RawSerialProtocolBridge(
         when {
             upper.startsWith("AT") -> emitAscii(handleVirtualAt(upper) + "\r>")
             profile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER -> handleAldlCommand(upper)
+            klineDialect == DirectKlineDialect.HONDA_KEIHIN -> handleHondaKlineCommand(upper)
             else -> handleRawKlineCommand(upper)
         }
     }
@@ -125,10 +215,10 @@ class RawSerialProtocolBridge(
         cmd == "AT@1" -> "Direct FTDI/Serial Interface"
         cmd == "ATRV" -> "--"
         cmd == "ATDPN" -> if (profile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER) "0" else "5"
-        cmd == "ATDP" -> if (profile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER) {
-            "GM ALDL ${baudRate} baud (Direct USB)"
-        } else {
-            "ISO 14230 KWP2000 Direct (${baudRate} baud)"
+        cmd == "ATDP" -> when {
+            profile == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER -> "GM ALDL ${baudRate} baud (Direct USB)"
+            klineDialect == DirectKlineDialect.HONDA_KEIHIN -> "Honda PGM-FI Keihin K-Line (${baudRate} baud)"
+            else -> "ISO 14230 KWP2000 Direct (${baudRate} baud)"
         }
         cmd == "ATQQ" -> "?"
         cmd.startsWith("AT") -> "OK"
@@ -163,7 +253,161 @@ class RawSerialProtocolBridge(
 
     private data class KlineReply(val sourceAddress: Byte, val payload: ByteArray)
 
+    private suspend fun handleHondaKlineCommand(upper: String) {
+        when {
+            upper == "HONDA_DTC" || upper == "KLINE_DTC" || upper == "03" -> {
+                var reply: ByteArray? = null
+                for (dtcCmd in listOf(0x74, 0x73)) {
+                    val req = RawKlineProtocols.HondaKeihin.readDtcPacket(dtcCmd, 0x01)
+                    reply = exchangeBinary(req, responseTimeoutMs) { raw ->
+                        RawKlineProtocols.HondaKeihin.extractReply(raw, req, expectedCommand = dtcCmd, expectedSub = 0x01)
+                    }
+                    if (reply != null) break
+                }
+                if (reply == null) {
+                    emitAscii("NO DATA\r>")
+                } else if (upper == "HONDA_DTC") {
+                    val hasDtcs = RawKlineProtocols.HondaKeihin.decodeDtcFrame(reply, 0L).isNotEmpty()
+                    val body = if (hasDtcs) {
+                        reply.joinToString(" ") { hex2(it.toInt()) }
+                    } else {
+                        "NONE"
+                    }
+                    emitAscii("HONDA_DTC $body\r>")
+                } else {
+                    val dtcs = RawKlineProtocols.HondaKeihin.decodeDtcFrame(reply, 0L)
+                    val outPayload = if (dtcs.isEmpty()) byteArrayOf(0x43, 0x00) else byteArrayOf(0x43, 0x00, 0x00)
+                    emitAscii(formatIsoResponseFrame(0x10, outPayload) + "\r>")
+                }
+            }
+            upper == "KLINE_CLEAR" || upper == "04" -> {
+                val req = RawKlineProtocols.HondaKeihin.clearDtcPacket()
+                val reply = exchangeBinary(req, responseTimeoutMs) { raw ->
+                    RawKlineProtocols.HondaKeihin.extractReply(raw, req, expectedCommand = 0x60)
+                }
+                if (reply != null) {
+                    cachedHondaTelemetry = null
+                    emitAscii(formatIsoResponseFrame(0x10, byteArrayOf(0x44)) + "\r>")
+                } else {
+                    emitAscii("NO DATA\r>")
+                }
+            }
+            upper == "3E" -> {
+                val table = fetchHondaLiveTable(forceFresh = true)
+                if (table != null) {
+                    emitAscii(formatIsoResponseFrame(0x10, byteArrayOf(0x7E)) + "\r>")
+                } else {
+                    emitAscii("NO DATA\r>")
+                }
+            }
+            upper == "KLINE_POLL" || upper == "0100" -> {
+                val telemetry = fetchHondaLiveTable(forceFresh = true)
+                if (telemetry == null) {
+                    emitAscii("NO DATA\r>")
+                    return
+                }
+                var mask = 0
+                for (pid in telemetry.supportedMode01Block00Pids()) {
+                    if (pid in 1..32) mask = mask or (1 shl (32 - pid))
+                }
+                if (telemetry.hasBlock40Pids()) mask = mask or 0x00000001 // PID 0x20 next-block flag
+                val payload = byteArrayOf(
+                    0x41, 0x00,
+                    ((mask ushr 24) and 0xFF).toByte(),
+                    ((mask ushr 16) and 0xFF).toByte(),
+                    ((mask ushr 8) and 0xFF).toByte(),
+                    (mask and 0xFF).toByte()
+                )
+                emitAscii(formatIsoResponseFrame(0x10, payload) + "\r>")
+            }
+            upper == "0120" -> {
+                val telemetry = cachedHondaTelemetry ?: fetchHondaLiveTable(forceFresh = false)
+                val lastByte: Byte = if (telemetry?.hasBlock40Pids() == true) 0x01 else 0x00
+                emitAscii(formatIsoResponseFrame(0x10, byteArrayOf(0x41, 0x20, 0x00, 0x00, 0x00, lastByte)) + "\r>")
+            }
+            upper == "0140" -> {
+                val telemetry = cachedHondaTelemetry ?: fetchHondaLiveTable(forceFresh = false)
+                val firstByte: Byte = if (telemetry?.batteryVoltage != null) 0x40 else 0x00 // PID 0x42
+                emitAscii(formatIsoResponseFrame(0x10, byteArrayOf(0x41, 0x40, firstByte, 0x00, 0x00, 0x00)) + "\r>")
+            }
+            upper.startsWith("01") && upper.length == 4 -> {
+                val pid = upper.substring(2, 4).toIntOrNull(16)
+                if (pid == null) {
+                    emitAscii("?\r>")
+                    return
+                }
+                val telemetry = fetchHondaLiveTable(forceFresh = false)
+                val payload = telemetry?.let { encodeHondaMode01Payload(pid, it) }
+                if (payload != null) {
+                    emitAscii(formatIsoResponseFrame(0x10, payload) + "\r>")
+                } else {
+                    emitAscii("NO DATA\r>")
+                }
+            }
+            else -> emitAscii("NO DATA\r>")
+        }
+    }
+
+    private suspend fun fetchHondaLiveTable(
+        forceFresh: Boolean
+    ): RawKlineProtocols.HondaKeihin.HondaTableTelemetry? {
+        val now = clockMs()
+        val existing = cachedHondaTelemetry
+        if (!forceFresh && existing != null && (now - cachedHondaAtMs) < HONDA_TABLE_CACHE_MS) {
+            return existing
+        }
+        val candidates = activeHondaTableId?.let { listOf(it) }
+            ?: RawKlineProtocols.HondaKeihin.LIVE_TABLE_CANDIDATES
+        for (tableId in candidates) {
+            val req = RawKlineProtocols.HondaKeihin.readTablePacket(tableId)
+            val reply = exchangeBinary(req, responseTimeoutMs) { raw ->
+                RawKlineProtocols.HondaKeihin.extractReply(raw, req, expectedCommand = 0x71, expectedSub = tableId)
+            } ?: continue
+            val decoded = RawKlineProtocols.HondaKeihin.decodeLiveTable(tableId, reply) ?: continue
+            activeHondaTableId = tableId
+            cachedHondaTelemetry = decoded
+            cachedHondaAtMs = clockMs()
+            return decoded
+        }
+        return null
+    }
+
+    private fun encodeHondaMode01Payload(
+        pid: Int,
+        t: RawKlineProtocols.HondaKeihin.HondaTableTelemetry
+    ): ByteArray? = when (pid) {
+        0x05 -> t.ectC?.let { ect ->
+            byteArrayOf(0x41, 0x05, (ect + 40.0).roundToInt().coerceIn(0, 255).toByte())
+        }
+        0x0B -> t.mapKpa?.let { map ->
+            byteArrayOf(0x41, 0x0B, map.roundToInt().coerceIn(0, 255).toByte())
+        }
+        0x0C -> t.rpm?.let { rpm ->
+            val raw = (rpm * 4.0).roundToInt().coerceIn(0, 65_535)
+            byteArrayOf(0x41, 0x0C, ((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
+        }
+        0x0E -> t.timingDeg?.let { timing ->
+            val raw = ((timing + 64.0) * 2.0).roundToInt().coerceIn(0, 255)
+            byteArrayOf(0x41, 0x0E, raw.toByte())
+        }
+        0x0F -> t.iatC?.let { iat ->
+            byteArrayOf(0x41, 0x0F, (iat + 40.0).roundToInt().coerceIn(0, 255).toByte())
+        }
+        0x11 -> t.tpsPercent?.let { tps ->
+            byteArrayOf(0x41, 0x11, (tps * 255.0 / 100.0).roundToInt().coerceIn(0, 255).toByte())
+        }
+        0x42 -> t.batteryVoltage?.let { volts ->
+            val mv = (volts * 1000.0).roundToInt().coerceIn(0, 65_535)
+            byteArrayOf(0x41, 0x42, ((mv ushr 8) and 0xFF).toByte(), (mv and 0xFF).toByte())
+        }
+        else -> null
+    }
+
     private suspend fun handleRawKlineCommand(upper: String) {
+        if (upper == "HONDA_DTC") {
+            emitAscii("NOT_HONDA\r>")
+            return
+        }
         val hexSource = when (upper) {
             "KLINE_POLL" -> "0100"
             "KLINE_DTC" -> "03"
@@ -175,17 +419,23 @@ class RawSerialProtocolBridge(
             emitAscii("?\r>")
             return
         }
-        val frame = RawKlineProtocols.Kwp2000Direct.buildFrame(0x33, 0xF1, serviceBytes)
+        val frame = RawKlineProtocols.Kwp2000Direct.buildFrame(isoTargetAddress, 0xF1, serviceBytes)
         val reply = exchangeBinary(frame, responseTimeoutMs) { raw ->
             extractKlineReply(raw, frame, requestedService = serviceBytes[0].toInt() and 0xFF)
         }
         if (reply != null) {
-            val hex = reply.payload.joinToString(" ") { hex2(it.toInt()) }
-            val cs = RawKlineProtocols.Kwp2000Direct.checksum(byteArrayOf(0x48, 0x6B, reply.sourceAddress) + reply.payload)
-            emitAscii("48 6B ${hex2(reply.sourceAddress.toInt())} $hex ${hex2(cs)}\r>")
+            emitAscii(formatIsoResponseFrame(reply.sourceAddress.toInt(), reply.payload) + "\r>")
         } else {
             emitAscii("NO DATA\r>")
         }
+    }
+
+    private fun formatIsoResponseFrame(sourceAddress: Int, payload: ByteArray): String {
+        val hex = payload.joinToString(" ") { hex2(it.toInt()) }
+        val cs = RawKlineProtocols.Kwp2000Direct.checksum(
+            byteArrayOf(0x48, 0x6B, sourceAddress.toByte()) + payload
+        )
+        return "48 6B ${hex2(sourceAddress)} $hex ${hex2(cs)}"
     }
 
     private fun extractKlineReply(raw: ByteArray, request: ByteArray, requestedService: Int): KlineReply? {
@@ -210,13 +460,19 @@ class RawSerialProtocolBridge(
         return null
     }
 
+    private fun drainIncomingBytes() {
+        var drained = 0
+        while (drained < MAX_RAW_READ_CHUNKS && rawTransport.incomingBytes.tryReceive().isSuccess) {
+            drained++
+        }
+    }
+
     private suspend fun <T> exchangeBinary(
         tx: ByteArray,
         timeoutMs: Long,
         decode: (ByteArray) -> T?
     ): T? {
-        var drained = 0
-        while (drained < MAX_RAW_READ_CHUNKS && rawTransport.incomingBytes.tryReceive().isSuccess) drained++
+        drainIncomingBytes()
         rawTransport.write(tx)
         val collected = ByteArrayOutputStream()
         return withTimeoutOrNull(timeoutMs) {
@@ -258,5 +514,6 @@ class RawSerialProtocolBridge(
         val nextGeneration = AtomicLong(0L)
         const val MAX_RAW_READ_CHUNKS = 64
         const val MAX_RAW_RESPONSE_BYTES = 8192
+        const val HONDA_TABLE_CACHE_MS = 65L
     }
 }

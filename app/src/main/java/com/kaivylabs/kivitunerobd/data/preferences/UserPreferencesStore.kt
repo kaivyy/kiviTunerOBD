@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kaivylabs.kivitunerobd.core.model.AccentPreset
+import com.kaivylabs.kivitunerobd.core.model.AirFuelUnit
 import com.kaivylabs.kivitunerobd.core.model.AppLanguage
 import com.kaivylabs.kivitunerobd.core.model.DistanceUnit
 import com.kaivylabs.kivitunerobd.core.model.PollingRatePreset
@@ -36,6 +37,7 @@ class UserPreferencesStore(private val context: Context) {
         val TEMP_UNIT = stringPreferencesKey("unit_temperature")
         val PRESSURE_UNIT = stringPreferencesKey("unit_pressure")
         val DISTANCE_UNIT = stringPreferencesKey("unit_distance")
+        val AIR_FUEL_UNIT = stringPreferencesKey("unit_air_fuel")
         val PREFERRED_PROTOCOL = stringPreferencesKey("preferred_protocol")
         val PROTOCOL_PROFILE_ID = stringPreferencesKey("protocol_profile_id")
         val CUSTOM_INIT_COMMANDS = stringPreferencesKey("custom_init_commands")
@@ -62,7 +64,8 @@ class UserPreferencesStore(private val context: Context) {
                     speed = parseEnum(prefs[Keys.SPEED_UNIT], SpeedUnit.KMH),
                     temperature = parseEnum(prefs[Keys.TEMP_UNIT], TemperatureUnit.CELSIUS),
                     pressure = parseEnum(prefs[Keys.PRESSURE_UNIT], PressureUnit.KPA),
-                    distance = parseEnum(prefs[Keys.DISTANCE_UNIT], DistanceUnit.KM)
+                    distance = parseEnum(prefs[Keys.DISTANCE_UNIT], DistanceUnit.KM),
+                    airFuel = parseEnum(prefs[Keys.AIR_FUEL_UNIT], AirFuelUnit.AFR)
                 ),
                 preferredProtocolCode = prefs[Keys.PREFERRED_PROTOCOL]?.firstOrNull() ?: '0',
                 protocolProfileId = prefs[Keys.PROTOCOL_PROFILE_ID]?.takeIf { it.isNotBlank() } ?: "OBD2_AUTO",
@@ -95,6 +98,10 @@ class UserPreferencesStore(private val context: Context) {
 
     suspend fun setDistanceUnit(unit: DistanceUnit) {
         context.kiviPreferencesDataStore.edit { it[Keys.DISTANCE_UNIT] = unit.name }
+    }
+
+    suspend fun setAirFuelUnit(unit: AirFuelUnit) {
+        context.kiviPreferencesDataStore.edit { it[Keys.AIR_FUEL_UNIT] = unit.name }
     }
 
     suspend fun setPreferredProtocolCode(code: Char) {

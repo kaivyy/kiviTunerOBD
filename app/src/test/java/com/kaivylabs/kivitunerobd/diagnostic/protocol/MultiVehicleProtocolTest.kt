@@ -1,8 +1,16 @@
 package com.kaivylabs.kivitunerobd.diagnostic.protocol
 
 import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcStatus
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Initializer
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmInitConfig
+import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
+import com.kaivylabs.kivitunerobd.diagnostic.obd.DiagnosticService
 import com.kaivylabs.kivitunerobd.diagnostic.obd.IsoTpReassembler
+import com.kaivylabs.kivitunerobd.diagnostic.obd.LivePollingEngine
+import com.kaivylabs.kivitunerobd.diagnostic.obd.LiveTelemetryStore
+import com.kaivylabs.kivitunerobd.diagnostic.obd.PollingScope
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.transport.ObdTransport
 import com.kaivylabs.kivitunerobd.transport.TransportCapabilities
@@ -10,6 +18,7 @@ import com.kaivylabs.kivitunerobd.transport.TransportType
 import com.kaivylabs.kivitunerobd.transport.usb.RawSerialProtocolBridge
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
@@ -236,6 +245,115 @@ class MultiVehicleProtocolTest {
     }
 
     @Test
+    fun `raw kline bridge auto detects honda pgm fi keihin k81 decodes sensors and reads clears dtcs`() = runBlocking {
+        // Real Honda Beat FI K81 / Keihin Table 0x17 wire frame: 02 18 71 17 [d0..d18] [CS]
+        val table17Body = byteArrayOf(
+            0x02, 0x18, 0x71, 0x17,
+            0x05, 0xDC.toByte(), // d[0..1] RPM = 1500
+            0x18, 0x20,          // d[2]=TPS V, d[3]=32 (32/1.6 = 20.0% TPS)
+            0x40, 0x7A,          // d[4]=ECT V (valid), d[5]=122 (82 C)
+            0x40, 0x48,          // d[6]=IAT V (valid), d[7]=72 (32 C)
+            0x40, 0x22,          // d[8]=MAP V (valid), d[9]=34 kPa
+            0x7C,                // d[10]=124 -> 12.4V battery
+            0x01, 0x2C,          // d[11..12]=Injector PW
+            0x9E.toByte(),       // d[13]=158 -> -64 + 79 = +15.0 deg timing
+            0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        val table17Reply = RawKlineProtocols.HondaKeihin.buildPacket(table17Body)
+        assertTrue(RawKlineProtocols.HondaKeihin.verifyFrame(table17Reply))
+
+        val ch = Channel<ByteArray>(Channel.UNLIMITED)
+        var dtcCleared = false
+        val breakTransitions = mutableListOf<Boolean>()
+        val hondaMock = object : ObdTransport {
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override val transportType: TransportType = TransportType.USB_OTG
+            override val capabilities = TransportCapabilities(64, false, "MockHondaFtdi")
+            override var isOpen: Boolean = false
+            override val generationId: Long = 2L
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                // Half-duplex K-Line cable echoes TX + response
+                if (bytes.contentEquals(RawKlineProtocols.HondaKeihin.WAKEUP_PACKET)) {
+                    ch.trySend(bytes + byteArrayOf(0x0E, 0x04, 0x72, 0x7C))
+                } else if (bytes.contentEquals(RawKlineProtocols.HondaKeihin.INIT_PACKET)) {
+                    ch.trySend(bytes + byteArrayOf(0x02, 0x04, 0x00, 0xFA.toByte()))
+                } else if (bytes.contentEquals(RawKlineProtocols.HondaKeihin.readTablePacket(0x17))) {
+                    ch.trySend(bytes + table17Reply)
+                } else if (bytes.contentEquals(RawKlineProtocols.HondaKeihin.readDtcPacket(0x74, 0x01))) {
+                    val reply = if (dtcCleared) {
+                        RawKlineProtocols.HondaKeihin.buildPacket(byteArrayOf(0x02, 0x05, 0x74, 0x01))
+                    } else {
+                        byteArrayOf(0x02, 0x0C, 0x74, 0x01, 0x00, 0x07, 0x02, 0x08, 0x01, 0x0C, 0x01, 0x5E)
+                    }
+                    ch.trySend(bytes + reply)
+                } else if (bytes.contentEquals(RawKlineProtocols.HondaKeihin.clearDtcPacket())) {
+                    dtcCleared = true
+                    ch.trySend(bytes + RawKlineProtocols.HondaKeihin.buildPacket(byteArrayOf(0x02, 0x05, 0x60, 0x01)))
+                }
+            }
+        }
+
+        val bridge = RawSerialProtocolBridge(
+            rawTransport = hondaMock,
+            profile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            baudRate = 10400,
+            responseTimeoutMs = 250L,
+            breakController = { state -> breakTransitions += state; true },
+            applyHardwareDelays = false
+        )
+        bridge.open()
+        // ISO-14230 attempt 1 fails -> falls through to Honda 70ms/120ms break pulse
+        assertTrue(breakTransitions.size >= 4)
+
+        val session = Elm327Session(bridge)
+        val initOutcome = Elm327Initializer(
+            session = session,
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProbeTimeoutMs = 1_000L,
+                vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT
+            )
+        ).initialize("Honda Beat FTDI")
+        assertTrue("Expected Honda K-Line init success, got $initOutcome", initOutcome is ObdOutcome.Success)
+        val initReport = (initOutcome as ObdOutcome.Success).value
+        assertTrue(0x0C in initReport.initialSupportedPids)
+        assertTrue(0x05 in initReport.initialSupportedPids)
+        assertTrue(0x11 in initReport.initialSupportedPids)
+
+        val rpmRes = session.executeRaw("010C") as ObdOutcome.Success
+        val rpmMsgs = IsoTpReassembler.parseCompleteMessages(
+            rpmRes.value.lines().map { it.trim() }.filter { it.isNotEmpty() },
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1500.0, PidCatalog.decodeMode01(0x0C, rpmMsgs, 1L).single().value, 0.5)
+
+        val battRes = session.executeRaw("0142") as ObdOutcome.Success
+        val battMsgs = IsoTpReassembler.parseCompleteMessages(
+            battRes.value.lines().map { it.trim() }.filter { it.isNotEmpty() },
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(12.4, PidCatalog.decodeMode01(0x42, battMsgs, 1L).single().value, 0.05)
+
+        val diag = DiagnosticService(
+            session = session,
+            protocolFamily = ProtocolFamily.LEGACY,
+            clearSettleDelayMs = 0L,
+            vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT
+        )
+        val scan = diag.scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("H07-2", "H08-1", "H12-1"), scan.value.stored.map { it.code })
+
+        val clearRes = diag.clearDtcs()
+        assertTrue("Expected Honda clear DTC success, got $clearRes", clearRes is ObdOutcome.Success)
+        val afterClear = diag.scanDtcs() as ObdOutcome.Success
+        assertTrue(afterClear.value.stored.isEmpty())
+
+        bridge.close()
+    }
+
+    @Test
     fun `custom adx obdb parsers and custom AT sanitizer validate inputs cleanly`() {
         val sampleAdx = """
             <ADXFORMAT>
@@ -350,5 +468,122 @@ class MultiVehicleProtocolTest {
         assertEquals("Mode 04", VehicleProtocolProfile.OBD2_AUTO.clearDtcModeLabel())
         assertEquals("Mode 04", VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE.clearDtcModeLabel())
         assertEquals("Mode 04", VehicleProtocolProfile.RAW_KLINE_DIRECT.clearDtcModeLabel())
+    }
+
+    @Test
+    fun `raw kline direct auto detects physical 0x12 ecu and falls back to mode 21 live polling`() = runBlocking {
+        val start12 = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket(targetAddr = 0x12)
+        val req0100 = RawKlineProtocols.Kwp2000Direct.buildFrame(0x12, 0xF1, byteArrayOf(0x01, 0x00))
+        val req3E = RawKlineProtocols.Kwp2000Direct.testerPresentPacket(targetAddr = 0x12)
+        val req2101 = RawKlineProtocols.Kwp2000Direct.buildFrame(0x12, 0xF1, byteArrayOf(0x21, 0x01))
+
+        val replyStart12 = RawKlineProtocols.Kwp2000Direct.buildFrame(
+            targetAddr = 0xF1,
+            sourceAddr = 0x12,
+            servicePayload = byteArrayOf(0xC1.toByte(), 0xEF.toByte(), 0x8F.toByte())
+        )
+        val reply0100Nrc = RawKlineProtocols.Kwp2000Direct.buildFrame(
+            targetAddr = 0xF1,
+            sourceAddr = 0x12,
+            servicePayload = byteArrayOf(0x7F, 0x01, 0x11)
+        )
+        val reply3E = RawKlineProtocols.Kwp2000Direct.buildFrame(
+            targetAddr = 0xF1,
+            sourceAddr = 0x12,
+            servicePayload = byteArrayOf(0x7E)
+        )
+        val reply2101 = RawKlineProtocols.Kwp2000Direct.buildFrame(
+            targetAddr = 0xF1,
+            sourceAddr = 0x12,
+            servicePayload = byteArrayOf(
+                0x61, 0x01,
+                0x40, 0x80.toByte(),
+                0x0B, 0xB8.toByte(),
+                0x3C, 0x22, 0x40, 0x8E.toByte()
+            )
+        )
+
+        val ch = Channel<ByteArray>(Channel.UNLIMITED)
+        val breakTransitions = mutableListOf<Boolean>()
+        var mode21Requests = 0
+        val mockPhysicalEcu = object : ObdTransport {
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override val transportType: TransportType = TransportType.USB_OTG
+            override val capabilities = TransportCapabilities(64, false, "MockIso14230Phys12")
+            override var isOpen: Boolean = false
+            override val generationId: Long = 3L
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                when {
+                    // Only physical 0x12 responds; functional 0x33, Honda 0x72, 0x11, and 0x10 stay silent.
+                    bytes.contentEquals(start12) -> ch.trySend(bytes + replyStart12)
+                    bytes.contentEquals(req0100) -> ch.trySend(bytes + reply0100Nrc)
+                    bytes.contentEquals(req3E) -> ch.trySend(bytes + reply3E)
+                    bytes.contentEquals(req2101) -> {
+                        mode21Requests++
+                        ch.trySend(bytes + reply2101)
+                    }
+                }
+            }
+        }
+
+        val bridge = RawSerialProtocolBridge(
+            rawTransport = mockPhysicalEcu,
+            profile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            baudRate = 10400,
+            responseTimeoutMs = 150L,
+            breakController = { state -> breakTransitions += state; true },
+            applyHardwareDelays = false
+        )
+        bridge.open()
+        // Stage 1 (0x33) + Stage 2 (Honda) + Stage 3 (physical 0x11/0x10/0x12) = 6 break transitions.
+        assertEquals(6, breakTransitions.size)
+
+        val session = Elm327Session(bridge)
+        val initOutcome = Elm327Initializer(
+            session = session,
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProbeTimeoutMs = 500L,
+                vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT
+            )
+        ).initialize("FTDI KKL Universal")
+        assertTrue("Expected Mode 21 fallback init success, got $initOutcome", initOutcome is ObdOutcome.Success)
+        val initReport = (initOutcome as ObdOutcome.Success).value
+        assertEquals(0x01, initReport.jobdLocalPids.first())
+        assertTrue(0x0C in initReport.jobdSupportedPids)
+
+        val store = LiveTelemetryStore()
+        val pollingEngine = LivePollingEngine(
+            session = session,
+            protocol = initReport.protocol,
+            store = store,
+            pollTimeoutMs = 250L,
+            atrvIntervalMs = 60_000L,
+            minUiEmitIntervalMs = 0L,
+            vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            mode01AdvertisedPids = emptySet(),
+            jobdLocalPids = initReport.jobdLocalPids
+        )
+        pollingEngine.setScope(PollingScope.DASHBOARD)
+        pollingEngine.start(this)
+        val decodedReady = withTimeoutOrNull(2_000L) {
+            while (store.snapshot().latestReadings[0x0C] == null) {
+                delay(20L)
+            }
+            true
+        } ?: false
+        pollingEngine.stop()
+
+        assertTrue("Expected Mode 21 live polling readings under RAW_KLINE_DIRECT", decodedReady)
+        assertTrue(mode21Requests >= 2)
+        val latest = store.snapshot().latestReadings
+        assertEquals(750.0, latest.getValue(0x0C).value, 0.01)
+        assertEquals(88.0, latest.getValue(0x05).value, 0.01)
+        assertEquals(60.0, latest.getValue(0x0D).value, 0.01)
+        assertEquals(14.2, latest.getValue(0x42).value, 0.05)
+
+        bridge.close()
     }
 }

@@ -305,7 +305,7 @@ class SimulatedElmTransport(
         } else {
             "41 00 BE 3F B8 13\n41 00 88 18 00 01"
         }
-        "0120" -> "7E8 06 41 20 80 03 E0 01"
+        "0120" -> "7E8 06 41 20 90 03 E0 01"
         "0140" -> "7E8 06 41 40 7C 00 80 10"
         "0101" -> {
             val a = if (storedDtcCleared) "00" else "81"
@@ -313,7 +313,7 @@ class SimulatedElmTransport(
             "7E8 06 41 01 $a 07 EB $d"
         }
         "0104", "0105", "0106", "0107", "010B", "010C", "010D", "010E",
-        "010F", "0110", "0111", "0132", "0142", "015C", "01A6" -> {
+        "010F", "0110", "0111", "0124", "0132", "0142", "0144", "015C", "01A6" -> {
             val pid = cmd.substring(2, 4).toInt(16)
             val data = sensorBytesForPid(pid)
             if (data != null) {
@@ -594,7 +594,7 @@ class SimulatedElmTransport(
         val d = if (dynamicTelemetry) sampleDynamicSnapshot() else DynamicDriveState(
             rpm = 950.0, speedKmh = 0.0, ectC = 89.0, iatC = 32.0, oilTempC = 92.0,
             mapKpa = 36.0, mafGs = 3.2, tpsPercent = 13.0, loadPercent = 27.0,
-            stftPercent = -0.5, ltftPercent = 1.2, timingDeg = 14.0, voltage = 14.2
+            stftPercent = -0.5, ltftPercent = 1.2, timingDeg = 14.0, voltage = 14.2, lambda = 1.0
         )
         return when (cmd) {
             "22F40C" -> {
@@ -620,7 +620,8 @@ class SimulatedElmTransport(
         val stftPercent: Double,
         val ltftPercent: Double,
         val timingDeg: Double,
-        val voltage: Double
+        val voltage: Double,
+        val lambda: Double = 1.0
     )
 
     private fun smoothstep(edge0: Double, edge1: Double, x: Double): Double {
@@ -663,7 +664,9 @@ class SimulatedElmTransport(
             stftPercent = -0.8 - accel * 2.2 + cruise * 1.6 + sin(phase * 4.0) * 1.4,
             ltftPercent = 2.8 + 0.6 * sin(phase),
             timingDeg = 12.0 + accel * 16.0 + cruise * 18.0 + sin(phase * 5.0) * 1.2,
-            voltage = 14.15 + 0.18 * smoothPulse(t, 2.5, 7.0, 20.0, 26.5) + 0.03 * sin(phase * 3.0)
+            voltage = 14.15 + 0.18 * smoothPulse(t, 2.5, 7.0, 20.0, 26.5) + 0.03 * sin(phase * 3.0),
+            lambda = (1.0 - accel * 0.14 + (1.0 - accel - cruise).coerceAtLeast(0.0) * 0.02 + sin(phase * 6.0) * 0.015)
+                .coerceIn(0.75, 1.15)
         )
     }
 
@@ -680,8 +683,10 @@ class SimulatedElmTransport(
                 0x0F -> listOf(0x4A)
                 0x10 -> listOf(0x01, 0x18)
                 0x11 -> listOf(0x1C)
+                0x24 -> listOf(0x80, 0x00, 0x80, 0x00)
                 0x32 -> listOf(0xFF, 0xF0)
                 0x42 -> listOf(0x37, 0x78)
+                0x44 -> listOf(0x80, 0x00)
                 0x5C -> listOf(0x84)
                 0xA6 -> listOf(0x00, 0x0F, 0x42, 0x40)
                 else -> null
@@ -706,10 +711,18 @@ class SimulatedElmTransport(
                 listOf((raw ushr 8) and 0xFF, raw and 0xFF)
             }
             0x11 -> listOf((d.tpsPercent * 255.0 / 100.0).roundToInt().coerceIn(0, 255))
+            0x24 -> {
+                val eqRaw = (d.lambda * 65536.0 / 2.0).roundToInt().coerceIn(0, 65_535)
+                listOf((eqRaw ushr 8) and 0xFF, eqRaw and 0xFF, 0x80, 0x00)
+            }
             0x32 -> listOf(0xFF, 0xF0)
             0x42 -> {
                 val mv = (d.voltage * 1000.0).roundToInt().coerceIn(0, 65_535)
                 listOf((mv ushr 8) and 0xFF, mv and 0xFF)
+            }
+            0x44 -> {
+                val eqRaw = (d.lambda * 65536.0 / 2.0).roundToInt().coerceIn(0, 65_535)
+                listOf((eqRaw ushr 8) and 0xFF, eqRaw and 0xFF)
             }
             0x5C -> listOf((d.oilTempC + 40.0).roundToInt().coerceIn(0, 255))
             0xA6 -> listOf(0x00, 0x0F, 0x42, 0x40)

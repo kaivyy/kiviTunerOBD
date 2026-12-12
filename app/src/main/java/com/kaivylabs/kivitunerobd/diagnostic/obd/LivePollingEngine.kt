@@ -115,6 +115,7 @@ class LivePollingEngine(
         if (fastAtstEligible) FastAtstState.PENDING else FastAtstState.REVERTED
 
     private var fastAtstIssueStreak: Int = 0
+    private var lastWidebandLambdaMonoMs: Long = 0L
 
     @Volatile
     private var activeAtrvIntervalMs: Long = atrvIntervalMs
@@ -249,7 +250,11 @@ class LivePollingEngine(
                 }
 
                 if (usesExtendedCycle) {
-                    val pollExtended = !usesJobd || protocol.isKwp && jobdLocalPids.isNotEmpty() && monotonicMs >= nextJobdProbeMs
+                    val pollExtended = when {
+                        usesJobd -> protocol.isKwp && jobdLocalPids.isNotEmpty() && monotonicMs >= nextJobdProbeMs
+                        vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT -> mode01Candidates.isEmpty()
+                        else -> true
+                    }
                     if (pollExtended) {
                         when (val extStatus = pollExtendedProfileStep(extendedCursor++)) {
                             PollStepStatus.FATAL -> break
@@ -366,9 +371,7 @@ class LivePollingEngine(
                                 } else {
                                     consecutiveTransportErrors = 0
                                     decoded.forEach { lastPolledMs[it.pid] = stepTimestamp }
-                                    store.recordReadings(decoded, stepTimestamp)
-                                    onReadingsDecoded(decoded)
-                                    markSnapshotDirtyAndEmitIfDue(force = false)
+                                    recordDecodedBatch(decoded, stepTimestamp)
                                     if (!handleFastAtstFeedback(succeeded = true, suspiciousMissOrTimeout = false)) break
                                 }
                             }
@@ -460,11 +463,10 @@ class LivePollingEngine(
                     PollStepStatus.MISS
                 } else {
                     val msgs = IsoTpReassembler.parseCompleteMessages(lines, protocol.family)
-                    val decoded = PidCatalog.decodeMode01(pid, msgs, clockMs())
+                    val stepTs = clockMs()
+                    val decoded = PidCatalog.decodeMode01(pid, msgs, stepTs)
                     if (decoded.isNotEmpty()) {
-                        store.recordReadings(decoded, clockMs())
-                        onReadingsDecoded(decoded)
-                        markSnapshotDirtyAndEmitIfDue(force = false)
+                        recordDecodedBatch(decoded, stepTs)
                         PollStepStatus.OK
                     } else {
                         val nrc = IsoTpReassembler.extractNegativeResponse(msgs, 0x01)?.nrc
@@ -789,55 +791,61 @@ class LivePollingEngine(
             VehicleProtocolProfile.JOBD_SUZUKI_KLINE,
             VehicleProtocolProfile.JOBD_NISSAN_KLINE,
             VehicleProtocolProfile.JOBD_HONDA_MITSUBISHI,
-            VehicleProtocolProfile.CUSTOM_ELM_INIT -> {
-                val localPid = jobdLocalPids[Math.floorMod(cursor, jobdLocalPids.size)]
-                val cmd = "21" + localPid.toHex2()
-                when (val res = session.executeRaw(cmd, timeoutMs = pollTimeoutMs)) {
-                    is ObdOutcome.TransportFailure -> {
-                        onLinkLost(res.reason)
-                        PollStepStatus.FATAL
-                    }
-                    is ObdOutcome.Timeout -> {
-                        if (!res.resynced) {
-                            onLinkLost("Adapter unresponsive on JOBD $cmd.")
-                            PollStepStatus.FATAL
-                        } else {
-                            PollStepStatus.TIMEOUT
-                        }
-                    }
-                    is ObdOutcome.Success -> {
-                        val lines = ElmResponseNormalizer.normalizeLines(res.value, cmd)
-                        val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
-                        if (err is ObdOutcome.AdapterError) {
-                            val fatalMsg = handleTransientAdapterError(err.token)
-                            if (fatalMsg != null) {
-                                onLinkLost(fatalMsg)
-                                return PollStepStatus.FATAL
-                            }
-                            return PollStepStatus.TRANSIENT
-                        }
-                        var decoded = if (err == null) {
-                            val msgs = IsoTpReassembler.parseCompleteMessages(lines, ProtocolFamily.LEGACY)
-                            JobdMode21Engine.decodeMode21(localPid, msgs, ts)
-                        } else {
-                            emptyList()
-                        }
-                        if (decoded.isEmpty() && vehicleProfile == VehicleProtocolProfile.JOBD_NISSAN_KLINE) {
-                            val atbd = session.executeRaw("ATBD", timeoutMs = pollTimeoutMs)
-                            if (atbd is ObdOutcome.Success) {
-                                decoded = JobdMode21Engine.decodeNissanSingleByteHeader(atbd.value, localPid, ts)
-                            }
-                        }
-                        recordDecodedBatch(decoded, ts)
-                        if (decoded.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
-                    }
-                    else -> PollStepStatus.MISS
+            VehicleProtocolProfile.CUSTOM_ELM_INIT -> pollJobdMode21Step(cursor, ts)
+            VehicleProtocolProfile.RAW_KLINE_DIRECT -> {
+                if (mode01AdvertisedPids?.isEmpty() == true && jobdLocalPids.isNotEmpty()) {
+                    pollJobdMode21Step(cursor, ts)
+                } else {
+                    val rawPids = listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11)
+                    val targetPid = rawPids[cursor % rawPids.size]
+                    pollSinglePid(targetPid, mutableMapOf())
                 }
             }
-            VehicleProtocolProfile.RAW_KLINE_DIRECT -> {
-                val rawPids = listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11)
-                val targetPid = rawPids[cursor % rawPids.size]
-                pollSinglePid(targetPid, mutableMapOf())
+            else -> PollStepStatus.MISS
+        }
+    }
+
+    private suspend fun pollJobdMode21Step(cursor: Int, ts: Long): PollStepStatus {
+        val localPid = jobdLocalPids[Math.floorMod(cursor, jobdLocalPids.size)]
+        val cmd = "21" + localPid.toHex2()
+        return when (val res = session.executeRaw(cmd, timeoutMs = pollTimeoutMs)) {
+            is ObdOutcome.TransportFailure -> {
+                onLinkLost(res.reason)
+                PollStepStatus.FATAL
+            }
+            is ObdOutcome.Timeout -> {
+                if (!res.resynced) {
+                    onLinkLost("Adapter unresponsive on JOBD $cmd.")
+                    PollStepStatus.FATAL
+                } else {
+                    PollStepStatus.TIMEOUT
+                }
+            }
+            is ObdOutcome.Success -> {
+                val lines = ElmResponseNormalizer.normalizeLines(res.value, cmd)
+                val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
+                if (err is ObdOutcome.AdapterError) {
+                    val fatalMsg = handleTransientAdapterError(err.token)
+                    if (fatalMsg != null) {
+                        onLinkLost(fatalMsg)
+                        return PollStepStatus.FATAL
+                    }
+                    return PollStepStatus.TRANSIENT
+                }
+                var decoded = if (err == null) {
+                    val msgs = IsoTpReassembler.parseCompleteMessages(lines, ProtocolFamily.LEGACY)
+                    JobdMode21Engine.decodeMode21(localPid, msgs, ts)
+                } else {
+                    emptyList()
+                }
+                if (decoded.isEmpty() && vehicleProfile == VehicleProtocolProfile.JOBD_NISSAN_KLINE) {
+                    val atbd = session.executeRaw("ATBD", timeoutMs = pollTimeoutMs)
+                    if (atbd is ObdOutcome.Success) {
+                        decoded = JobdMode21Engine.decodeNissanSingleByteHeader(atbd.value, localPid, ts)
+                    }
+                }
+                recordDecodedBatch(decoded, ts)
+                if (decoded.isNotEmpty()) PollStepStatus.OK else PollStepStatus.MISS
             }
             else -> PollStepStatus.MISS
         }
@@ -931,9 +939,34 @@ class LivePollingEngine(
 
     private fun recordDecodedBatch(decoded: List<DecodedPidReading>, ts: Long) {
         if (decoded.isEmpty()) return
-        store.recordReadings(decoded, ts)
-        onReadingsDecoded(decoded)
+        val augmented = appendComputedAfrIfPresent(decoded)
+        store.recordReadings(augmented, ts)
+        onReadingsDecoded(augmented)
         markSnapshotDirtyAndEmitIfDue(force = false)
+    }
+
+    private fun appendComputedAfrIfPresent(decoded: List<DecodedPidReading>): List<DecodedPidReading> {
+        if (decoded.any { it.pid == PidCatalog.EXT_COMPUTED_AFR }) return decoded
+        val nowMono = monotonicClockMs()
+        val wbReading = decoded.firstOrNull { it.pid in 0x24..0x2B && it.value > 0.0 }
+        val cmdReading = decoded.firstOrNull { it.pid == 0x44 && it.value > 0.0 }
+        val source = when {
+            wbReading != null -> {
+                lastWidebandLambdaMonoMs = nowMono
+                wbReading
+            }
+            cmdReading != null &&
+                (lastWidebandLambdaMonoMs == 0L || (nowMono - lastWidebandLambdaMonoMs) >= 4_000L) -> cmdReading
+            else -> return decoded
+        }
+        store.registerSupportedPids(listOf(PidCatalog.EXT_COMPUTED_AFR))
+        return decoded + DecodedPidReading(
+            pid = PidCatalog.EXT_COMPUTED_AFR,
+            ecuAddress = source.ecuAddress,
+            value = source.value,
+            unitKind = UnitKind.LAMBDA,
+            timestampMs = source.timestampMs
+        )
     }
 
     private fun Int.toHex2(): String = (this and 0xFF).toString(16).uppercase().padStart(2, '0')
@@ -945,6 +978,9 @@ class LivePollingEngine(
         private const val ACTIVE_JOBD_KEEPALIVE_INTERVAL_MS = 2_800L
         private const val OPTIONAL_JOBD_RETRY_MS = 10_000L
         private val obdbHeaderRegex = Regex("(?:[0-9A-F]{3}|[0-9A-F]{6}|[01][0-9A-F]{7})")
-        val DASHBOARD_PIDS = setOf(0x0C, 0x0D, 0x05, 0x0F, 0x42, 0x06, 0x0B, 0x10, 0x11, 0x07)
+        val DASHBOARD_PIDS = setOf(
+            0x0C, 0x0D, 0x05, 0x0F, 0x42, 0x06, 0x0B, 0x10, 0x11, 0x07,
+            0x24, 0x25, 0x44
+        )
     }
 }

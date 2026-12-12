@@ -61,11 +61,17 @@ enum class DistanceUnit(val label: String) {
     MILES("mi")
 }
 
+enum class AirFuelUnit(val label: String) {
+    AFR("AFR"),
+    LAMBDA("lambda")
+}
+
 data class UnitPreferences(
     val speed: SpeedUnit = SpeedUnit.KMH,
     val temperature: TemperatureUnit = TemperatureUnit.CELSIUS,
     val pressure: PressureUnit = PressureUnit.KPA,
-    val distance: DistanceUnit = DistanceUnit.KM
+    val distance: DistanceUnit = DistanceUnit.KM,
+    val airFuel: AirFuelUnit = AirFuelUnit.AFR
 )
 
 enum class AppLanguage(val code: String, val nativeName: String) {

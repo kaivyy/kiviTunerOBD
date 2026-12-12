@@ -142,8 +142,12 @@ class AppContainer(appContext: Context) {
                     deviceName = target.name
                 )
                 is ConnectionTarget.UsbSerial -> {
+                    val activeRawFallback = _activeProfile.value.takeIf {
+                        it.transportMode == ProtocolTransportMode.RAW_USB_ALDL ||
+                            it.transportMode == ProtocolTransportMode.RAW_USB_KLINE
+                    } ?: _usbOtgSettings.value.rawProfile
                     val requestedRawProf = target.rawProtocol
-                        ?: _activeProfile.value.takeIf { target.rawMode }
+                        ?: activeRawFallback.takeIf { target.rawMode }
                     if (target.rawMode && requestedRawProf != null) {
                         val adx = activeCustomAdx.takeIf { requestedRawProf == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER }
                         val baud = target.preferredBaud ?: adx?.baudRate ?: requestedRawProf.defaultBaud ?: 8192
@@ -727,7 +731,9 @@ class AppContainer(appContext: Context) {
                     activeCustomAdx?.pidDefinitions?.forEach { add(it.pid) }
                 }
                 VehicleProtocolProfile.RAW_KLINE_DIRECT -> {
-                    addAll(listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11))
+                    if (discovered.pollableSensorPids.isEmpty()) {
+                        addAll(listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11))
+                    }
                 }
                 else -> Unit
             }
@@ -788,7 +794,13 @@ class AppContainer(appContext: Context) {
             customAdxProvider = { activeCustomAdx },
             customObdbProvider = { activeCustomObdb },
             customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value),
-            mode01AdvertisedPids = if (activeProf.group == ProtocolGroup.JOBD_JAPAN) discovered.pollableSensorPids else null,
+            mode01AdvertisedPids = if (activeProf.group == ProtocolGroup.JOBD_JAPAN ||
+                (activeProf == VehicleProtocolProfile.RAW_KLINE_DIRECT && initReport.jobdLocalPids.isNotEmpty())
+            ) {
+                discovered.pollableSensorPids
+            } else {
+                null
+            },
             negotiatedInitCommands = initReport.negotiatedInitCommands,
             jobdLocalPids = initReport.jobdLocalPids,
             optimizeSingleEcuResponseTimer = initReport.respondingEcus.size <= 1

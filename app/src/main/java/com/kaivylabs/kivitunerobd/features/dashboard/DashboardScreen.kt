@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.kaivylabs.kivitunerobd.app.DiagnosticSnapshot
+import com.kaivylabs.kivitunerobd.core.model.AirFuelUnit
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
 import com.kaivylabs.kivitunerobd.core.model.TelemetryValue
 import com.kaivylabs.kivitunerobd.core.model.UnitPreferences
@@ -295,8 +296,14 @@ private fun ExtendedProtocolDashboardRow(
     isCompact: Boolean
 ) {
     val pressureLabel = unitPreferences.pressure.label
-    val extendedPids = remember(pressureLabel) {
+    val airFuelUnit = unitPreferences.airFuel
+    val extendedPids = remember(pressureLabel, airFuelUnit) {
         listOf(
+            Triple(
+                PidCatalog.EXT_COMPUTED_AFR,
+                if (airFuelUnit == AirFuelUnit.AFR) "AFR" else "LAMBDA",
+                airFuelUnit.label
+            ),
             Triple(PidCatalog.EXT_EV_SOC, "HV SOC", "%"),
             Triple(PidCatalog.EXT_EV_PACK_VOLTAGE, "HV VOLT", "V"),
             Triple(PidCatalog.EXT_EV_PACK_CURRENT, "HV AMP", "A"),
@@ -336,7 +343,14 @@ private fun ExtendedProtocolDashboardRow(
                     abbreviation = labels.first,
                     value = value,
                     fallbackUnit = labels.second,
-                    decimals = if (pid in setOf(PidCatalog.EXT_EV_SOC, PidCatalog.EXT_EV_PACK_VOLTAGE, PidCatalog.EXT_EV_PACK_CURRENT, PidCatalog.EXT_EV_PACK_POWER)) 1 else 0,
+                    decimals = when (pid) {
+                        PidCatalog.EXT_COMPUTED_AFR -> 2
+                        PidCatalog.EXT_EV_SOC,
+                        PidCatalog.EXT_EV_PACK_VOLTAGE,
+                        PidCatalog.EXT_EV_PACK_CURRENT,
+                        PidCatalog.EXT_EV_PACK_POWER -> 1
+                        else -> 0
+                    },
                     samples = liveSnapshot.historyFor(pid, unitPreferences),
                     minSpan = hint?.first ?: 0f,
                     floorMin = hint?.second,

@@ -297,7 +297,7 @@ fun UsbOtgScreen(
                     Triple(
                         VehicleProtocolProfile.RAW_KLINE_DIRECT,
                         kiviText("Direct USB K-Line", "USB K-Line Langsung"),
-                        "10400 baud | KKL / L9637D / Moto"
+                        "10400 baud | ISO-14230 & Honda PGM-FI"
                     )
                 ).forEach { (prof, title, subtitle) ->
                     val active = rawProfileChoice == prof
@@ -406,10 +406,17 @@ fun UsbOtgScreen(
                     }
                 }
             }
-            val baudHint = when (selectedBaud) {
-                null -> kiviText("Active: Auto-baud ATI scan", "Aktif: Auto-baud ATI otomatis")
-                8192 -> kiviText("Active: 8192 bps (GM ALDL OBD-I)", "Aktif: 8192 bps (GM ALDL OBD-I)")
-                10400 -> kiviText("Active: 10400 bps (ISO 9141 / KWP2000)", "Aktif: 10400 bps (ISO 9141 / KWP2000)")
+            val baudHint = when {
+                selectedBaud == null && rawMode -> {
+                    val autoBaud = rawProfileChoice.defaultBaud ?: 10400
+                    kiviText(
+                        "Active: Auto ($autoBaud bps for ${rawProfileChoice.localizedTitle(language)})",
+                        "Aktif: Otomatis ($autoBaud bps untuk ${rawProfileChoice.localizedTitle(language)})"
+                    )
+                }
+                selectedBaud == null -> kiviText("Active: Auto-baud ATI scan", "Aktif: Auto-baud ATI otomatis")
+                selectedBaud == 8192 -> kiviText("Active: 8192 bps (GM ALDL OBD-I)", "Aktif: 8192 bps (GM ALDL OBD-I)")
+                selectedBaud == 10400 -> kiviText("Active: 10400 bps (ISO 9141 / KWP2000)", "Aktif: 10400 bps (ISO 9141 / KWP2000)")
                 else -> kiviText("Active: $selectedBaud bps", "Aktif: $selectedBaud bps")
             }
             Text(

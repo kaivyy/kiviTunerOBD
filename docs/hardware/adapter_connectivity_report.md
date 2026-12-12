@@ -25,9 +25,9 @@
 3. **USB OTG Serial (`UsbSerialTransport`, `UsbOtgScanner`, `UsbSerialChip`, `UsbAutoBaudProber`)**
    - Supports FTDI (`0x0403`), Silicon Labs CP210x (`0x10C4`), Qinheng CH34x/CH9102 (`0x1A86`), Prolific PL2303 (`0x067B`), and standard USB CDC-ACM adapters (`res/xml/usb_device_filter.xml`)
    - Explicit package `PendingIntent` + `ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED)` for `ACTION_USB_PERMISSION` and `ACTION_USB_DEVICE_DETACHED`
-   - Strips 2-byte FTDI modem-status headers from every USB bulk packet boundary (`stripFtdiModemStatus`)
-   - Probes `[38400, 115200, 500000, 9600, 57600, 230400]` using non-resetting `ATI\r` validation (`UsbAutoBaudProber`) instead of slow `ATZ` resets
-   - Direct K-Line can attempt a native UART break on supported CH340/CH341 variants. Adapters that reject break control or fail the KWP2000 handshake return a connection error. CH34x fast-init timing still requires a bench test.
+   - Strips 2-byte FTDI modem-status headers from every USB bulk packet boundary (`stripFtdiModemStatus`) and lowers FTDI latency timer to `2 ms` (`REQ_OUT_VENDOR 0x09`) for responsive K-Line turnaround.
+   - Probes `[38400, 115200, 500000, 9600, 57600, 230400]` using non-resetting `ATI\r` validation (`UsbAutoBaudProber`) in `ELM327 USB` mode, or locks directly to the cable profile baud (`8192` ALDL / `10400` K-Line, including when Baud is set to `Auto`) when `Raw FTDI` is enabled.
+   - `RawSerialProtocolBridge` (`Direct USB K-Line`) probes fast-init stages universally across ISO-14230 functional `0x33`, Honda PGM-FI Keihin (`70ms/120ms` break wake, `0x71` live tables, `0x74`/`0x73` blink DTCs), and ISO-14230 physical `0x11`/`0x10`/`0x12`, with core Mode `01` / JOBD Mode `21` / KWP DTC fallbacks; adapters that reject break control or 5-baud-only ECUs remain scoped to `ELM327 v1.5` (`PIC18F25K80`).
 
 4. **Wi-Fi TCP (`WifiTcpTransport`, `WifiEndpointValidator`)**
    - Default host/port presets `192.168.0.10:35000` and `192.168.4.1:35000` with strict input validation
@@ -44,4 +44,5 @@
 - **Field Hardware Feedback & Physical Limits**:
   - **Daihatsu Gran Max 1.3 (2023 non-VVTi)**: Field-tested over Bluetooth Classic ELM327 (`K-Line`), connecting and streaming sensor telemetry (`v0.2.3` added single-ECU `ATST28` fast polling + `20 ms` Balanced cycle delays to reduce inter-PID latency).
   - **Suzuki APV / Mega Carry (2018 G15A)**: Standard ELM327 adapters only communicate over OBD-II Pin 7 K-Line / CAN / J1850 and Pin 16 (`ATRV` voltage). Units exposing KWP2000 / Mode `21` on Pin 7 target the `JOBD Suzuki K-Line (Mode 21)` profile (scripted tests verified `21 00` block & `ATIB10`/`ATSH8111F1` sequences), whereas domestic units wired strictly to legacy **Pin 9 SDL** (`5V` Suzuki Data Link, `7812`/`15625` baud) cannot be reached by ELM327 hardware natively.
-  - Direct bench testing with physical BLE, USB OTG, and Wi-Fi dongles in the headless build environment remains pending; compatibility claims remain scoped to verified reports and deterministic JVM transport suites.
+  - `MultiVehicleProtocolTest`: verified scripted end-to-end `RAW_KLINE_DIRECT` fallback probing across Honda PGM-FI Keihin (`Beat FI K81` live table `0x17`, Mode `01` PID mapping, `H07-2` blink DTCs, `0x60` clear) and universal physical ISO-14230 `0x12` + `0100` NRC fallback to JOBD Mode `21` live polling.
+  - Direct bench testing with physical BLE, USB OTG (FTDI/CH34x), and Wi-Fi dongles in the headless build environment remains pending; compatibility claims remain scoped to verified reports and deterministic JVM transport suites.

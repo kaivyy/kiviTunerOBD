@@ -7,6 +7,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmInitConfig
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdProtocol
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.transport.ObdTransport
 import com.kaivylabs.kivitunerobd.transport.TransportCapabilities
 import com.kaivylabs.kivitunerobd.transport.TransportType
@@ -278,5 +279,64 @@ class LivePollingEngineTest {
 
         assertTrue("Expected legacy keepalive 0100 while paused", cmdsSeen.contains("0100"))
         transientMock.close()
+    }
+
+    @Test
+    fun derives_ext_afr_preferring_wideband_0124_over_commanded_0144() = runBlocking {
+        val afrMock = object : ObdTransport {
+            private val ch = Channel<ByteArray>(Channel.UNLIMITED)
+            override val transportType = TransportType.SIMULATOR
+            override val capabilities = TransportCapabilities(256, true, "AfrMock")
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override var isOpen = false
+            override val generationId = 1003L
+
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                val cmd = bytes.toString(Charsets.US_ASCII).trim()
+                val reply = when (cmd) {
+                    "ATRV" -> "14.1V\r>"
+                    "010C" -> "7E8 04 41 0C 0B B8\r>"
+                    // Wideband lambda = 0x7000 * 2 / 65536 = 0.875 -> 12.8625 AFR
+                    "0124" -> "7E8 06 41 24 70 00 80 00\r>"
+                    // Commanded lambda = 0x8000 * 2 / 65536 = 1.000 -> 14.700 AFR
+                    "0144" -> "7E8 04 41 44 80 00\r>"
+                    else -> "NO DATA\r>"
+                }
+                ch.trySend(reply.toByteArray(Charsets.US_ASCII))
+            }
+        }
+        afrMock.open()
+        val session = Elm327Session(afrMock)
+        val store = LiveTelemetryStore(maxSamplesPerPid = 90)
+        store.startSession(setOf(0x0C, 0x24, 0x44))
+
+        val engine = LivePollingEngine(
+            session = session,
+            protocol = ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
+            store = store,
+            supportsMultiPid = false,
+            atrvIntervalMs = 60_000L
+        ).apply { setScope(PollingScope.DASHBOARD) }
+        engine.start(this)
+
+        var snap = engine.snapshot.value
+        for (i in 1..40) {
+            delay(25L)
+            snap = engine.snapshot.value
+            if (0x24 in snap.latestReadings && 0x44 in snap.latestReadings &&
+                PidCatalog.EXT_COMPUTED_AFR in snap.latestReadings
+            ) {
+                break
+            }
+        }
+        engine.stop()
+
+        val afrTv = snap.telemetryValueFor(PidCatalog.EXT_COMPUTED_AFR, System.currentTimeMillis(), UnitPreferences())
+        assertTrue("Expected dynamic EXT_COMPUTED_AFR on Dashboard scope, got $afrTv", afrTv is TelemetryValue.Available)
+        assertEquals(0.875 * 14.7, (afrTv as TelemetryValue.Available).numeric, 0.05)
+        assertEquals("AFR", afrTv.unit)
+        afrMock.close()
     }
 }
