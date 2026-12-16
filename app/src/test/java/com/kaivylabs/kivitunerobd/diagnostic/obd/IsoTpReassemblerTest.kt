@@ -1,5 +1,7 @@
 package com.kaivylabs.kivitunerobd.diagnostic.obd
 
+import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcDecoder
+import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcStatus
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
 import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.VehicleInfoDecoder
@@ -304,6 +306,33 @@ class IsoTpReassemblerTest {
         assertEquals(WireFraming.LEGACY_HEADER, altTester[0].framing)
         assertEquals("12", altTester[0].ecuAddress)
         assertEquals(6, altTester[0].payload.size)
+    }
+
+    @Test
+    fun parses_spaceless_11bit_can_on_unknown_protocol_and_pci_stripped_clone_frames() {
+        val spaceless = IsoTpReassembler.parseAndReassemble(
+            listOf("7E80443010113"),
+            ProtocolFamily.UNKNOWN
+        )
+        assertEquals(1, spaceless.size)
+        assertEquals(WireFraming.ISO_TP_CAN11, spaceless[0].framing)
+        assertEquals("7E8", spaceless[0].ecuAddress)
+        assertEquals(
+            listOf("P0113"),
+            DtcDecoder.decodeModeResponse(spaceless, DtcStatus.STORED, ProtocolFamily.UNKNOWN, 1L).map { it.code }
+        )
+
+        val pciStripped = IsoTpReassembler.parseAndReassemble(
+            listOf("7E8 43 01 01 13"),
+            ProtocolFamily.CAN_11BIT
+        )
+        assertEquals(1, pciStripped.size)
+        assertEquals(WireFraming.ISO_TP_CAN11, pciStripped[0].framing)
+        assertEquals("7E8", pciStripped[0].ecuAddress)
+        assertEquals(
+            listOf("P0113"),
+            DtcDecoder.decodeModeResponse(pciStripped, DtcStatus.STORED, ProtocolFamily.CAN_11BIT, 1L).map { it.code }
+        )
     }
 
     private fun Int.hex2(): String = (this and 0xFF).toString(16).uppercase().padStart(2, '0')

@@ -97,11 +97,17 @@ object JobdMode21Engine {
             if (p.size < 2 || (p[0].toInt() and 0xFF) != expectedSid) continue
             when (mode and 0xFF) {
                 0x13 -> {
-                    var idx = 1
-                    while (idx + 1 < p.size) {
+                    val bodyLen = p.size - 1
+                    val possibleCount = p[1].toInt() and 0xFF
+                    val hasCountByte = bodyLen % 2 == 1 && possibleCount <= (p.size - 2) / 2
+                    if (hasCountByte && possibleCount == 0) continue
+                    var idx = if (hasCountByte) 2 else 1
+                    var remaining = if (hasCountByte) possibleCount else Int.MAX_VALUE
+                    while (idx + 1 < p.size && remaining > 0) {
                         val hi = p[idx].toInt() and 0xFF
                         val lo = p[idx + 1].toInt() and 0xFF
                         idx += 2
+                        remaining--
                         val code = DtcDecoder.decodeTwoByteDtc(hi, lo) ?: continue
                         if (seen.add(msg.ecuAddress to code)) {
                             out += DtcRecord(

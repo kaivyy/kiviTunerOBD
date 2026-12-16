@@ -1067,8 +1067,8 @@ fun HowToUseScreen(
                     )
                     Text(
                         text = kiviText(
-                            "For reliable readings on CAN and Japanese JOBD cars, choose an ELM327 v1.5 adapter with a genuine PIC18F25K80 chip. Avoid very cheap v2.1 clones that drop commands or return NO DATA. Opel Blazer ALDL uses a USB FTDI ALDL cable, while Honda PGM-FI / dumb K-Line uses a USB FTDI KKL cable under Raw FTDI -> Direct USB K-Line.",
-                            "Untuk mobil modern maupun JOBD Jepang, pilih adaptor ELM327 v1.5 chip PIC18F25K80 asli dan hindari kloningan v2.1 murah yang sering putus atau NO DATA. Opel Blazer memakai kabel USB FTDI ALDL, sedangkan motor Honda PGM-FI / K-Line langsung memakai kabel USB FTDI KKL (mode Raw FTDI -> USB K-Line Langsung)."
+                            "For reliable readings on CAN and OBD-II/JOBD Pin 7 K-Line cars, choose a standard ELM327 v1.5 adapter with a genuine PIC18F25K80 chip (avoid cheap v2.1 clones that drop multi-frame DTCs). Proprietary Bluetooth scanners such as ThinkDiag or Kingbolen Ediag use encrypted protocols and only work inside their own OEM apps. True OBD-1 / raw serial buses (Opel Blazer 8192 ALDL, Honda 4-pin K-Line) require a USB FTDI cable (ALDL or KKL under Raw FTDI -> Direct USB K-Line).",
+                            "Untuk mobil CAN maupun OBD-II/JOBD K-Line Pin 7, gunakan adaptor ELM327 v1.5 chip PIC18F25K80 asli (hindari kloningan v2.1 murah yang sering gagal membaca DTC multi-frame). Scanner Bluetooth berprotokol tertutup seperti ThinkDiag atau Kingbolen Ediag memakai enkripsi khusus dan hanya berjalan di aplikasi resminya. Untuk jalur OBD-1 murni (Opel Blazer 8192 ALDL, motor Honda K-Line 4-pin), wajib memakai kabel USB FTDI (ALDL atau KKL lewat mode Raw FTDI -> USB K-Line Langsung)."
                         ),
                         style = KiviTypography.caption,
                         color = colors.textSecondary

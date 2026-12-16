@@ -40,18 +40,50 @@ class Elm327Session(
     private val _isPollingSuspended = MutableStateFlow(false)
     val isPollingSuspended: StateFlow<Boolean> = _isPollingSuspended.asStateFlow()
 
+    @Volatile
+    internal var activeFastAtst: Pair<String, String>? = null
+
     private val traceLock = Any()
     private val traceBuffer = ArrayDeque<CommandTrace>(maxTraces.coerceAtLeast(1))
 
     fun recentTraces(): List<CommandTrace> = synchronized(traceLock) { traceBuffer.toList() }
 
     suspend fun <T> withPollingSuspended(block: suspend () -> T): T {
-        synchronized(pollingLock) {
+        val enteredTopLevel = synchronized(pollingLock) {
+            val top = suspendDepth == 0
             suspendDepth++
             _isPollingSuspended.value = true
+            top
         }
         return try {
-            withCommandTransaction(block)
+            withCommandTransaction {
+                if (!enteredTopLevel) {
+                    return@withCommandTransaction block()
+                }
+                val suspendedAtst = activeFastAtst
+                if (suspendedAtst != null && transport.isOpen) {
+                    commandMutex.withLock {
+                        exchangeCommand(suspendedAtst.second, 2_000L)
+                    }
+                }
+                try {
+                    block()
+                } finally {
+                    if (suspendedAtst != null && transport.isOpen && activeFastAtst == suspendedAtst) {
+                        withContext(NonCancellable) {
+                            val restored = commandMutex.withLock {
+                                exchangeCommand(suspendedAtst.first, 2_000L)
+                            }
+                            val ok = restored is ObdOutcome.Success &&
+                                ElmResponseNormalizer.normalizeLines(restored.value, suspendedAtst.first)
+                                    .any { it.equals("OK", ignoreCase = true) }
+                            if (!ok) {
+                                activeFastAtst = null
+                            }
+                        }
+                    }
+                }
+            }
         } finally {
             synchronized(pollingLock) {
                 _isPollingSuspended.value = --suspendDepth > 0

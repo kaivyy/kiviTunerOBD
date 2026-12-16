@@ -215,13 +215,25 @@ private fun DtcResultBody(
     }
 
     if (result.totalCount == 0) {
-        InfoBox(
-            text = kiviText(
-                "No stored, pending, or permanent trouble codes reported by responding ECUs.",
-                "Tidak ada kode kerusakan tersimpan, tertunda, maupun permanen yang dilaporkan ECU."
-            ),
-            accentColor = colors.success
-        )
+        val milOrCountActive = result.milOn == true || (result.ecuReportedDtcCount ?: 0) > 0
+        if (milOrCountActive) {
+            val reportedCount = result.ecuReportedDtcCount ?: 0
+            InfoBox(
+                text = kiviText(
+                    "Check Engine (MIL) is ON (PID 0101 reports $reportedCount fault(s)), but Mode 03/07/0A and fallback scans returned 0 codes. Try the matching JOBD/UDS profile, check Transmission (TCM), or verify the adapter supports multi-frame replies.",
+                    "Lampu Check Engine (MIL) menyala (PID 0101 melaporkan $reportedCount gangguan), tetapi Mode 03/07/0A dan fallback tetap terbaca 0 kode. Coba pilih profil JOBD/UDS yang sesuai, cek Transmisi (TCM), atau pastikan adaptor mendukung respons multi-frame."
+                ),
+                accentColor = badgeDanger
+            )
+        } else {
+            InfoBox(
+                text = kiviText(
+                    "No stored, pending, or permanent trouble codes reported by responding ECUs.",
+                    "Tidak ada kode kerusakan tersimpan, tertunda, maupun permanen yang dilaporkan ECU."
+                ),
+                accentColor = colors.success
+            )
+        }
     } else {
         val storedHeading = if (isStandardObdOrJobd) {
             kiviText("Stored (Mode 03)", "Tersimpan (Mode 03)")

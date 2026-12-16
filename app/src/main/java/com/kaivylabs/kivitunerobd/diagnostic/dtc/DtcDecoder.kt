@@ -91,37 +91,70 @@ object DtcDecoder {
 
     internal fun hasCompleteCodeList(message: EcuMessage, protocolFamily: ProtocolFamily): Boolean {
         val payload = message.payload
-        val carriesCount = message.framing == WireFraming.ISO_TP_CAN11 ||
-            message.framing == WireFraming.ISO_TP_CAN29 || message.framing == WireFraming.HEADERLESS_MULTIFRAME ||
-            protocolFamily == ProtocolFamily.CAN_11BIT || protocolFamily == ProtocolFamily.CAN_29BIT ||
-            dtcStartOffset(message, protocolFamily) == 2
-        if (!carriesCount) return payload.isNotEmpty() && (payload.size - 1) % 2 == 0
-        if (payload.size < 2) return false
-        return (payload[1].toInt() and 0xFF) <= (payload.size - 2) / 2
+        if (payload.isEmpty()) return false
+        val startOffset = dtcStartOffset(message, protocolFamily)
+        return if (startOffset == 2) {
+            payload.size >= 2 && (payload[1].toInt() and 0xFF) <= (payload.size - 2) / 2
+        } else {
+            (payload.size - 1) % 2 == 0
+        }
+    }
+
+    internal fun hasCompleteBareGroup(
+        messages: List<EcuMessage>,
+        expectedSid: Int,
+        protocolFamily: ProtocolFamily
+    ): Boolean {
+        val matching = messages.filter {
+            (it.payload.firstOrNull()?.toInt()?.and(0xFF)) == (expectedSid and 0xFF)
+        }
+        if (matching.isEmpty()) return false
+        if (matching.size == 1 || matching.any { it.framing != WireFraming.BARE }) {
+            return matching.any { hasCompleteCodeList(it, protocolFamily) }
+        }
+        return matching.groupBy { it.ecuAddress }.values.any { ecuMsgs ->
+            if (ecuMsgs.size == 1) {
+                hasCompleteCodeList(ecuMsgs.single(), protocolFamily)
+            } else {
+                val first = ecuMsgs.first()
+                if (dtcStartOffset(first, protocolFamily) == 2 && first.payload.size >= 2) {
+                    val countByte = first.payload[1].toInt() and 0xFF
+                    val totalPairs = (first.payload.size - 2) / 2 +
+                        ecuMsgs.drop(1).sumOf { maxOf(0, it.payload.size - 1) / 2 }
+                    countByte > 0 && countByte <= totalPairs
+                } else {
+                    ecuMsgs.all { it.payload.isNotEmpty() && (it.payload.size - 1) % 2 == 0 }
+                }
+            }
+        }
     }
 
     private fun dtcStartOffset(msg: EcuMessage, protocolFamily: ProtocolFamily): Int {
         val p = msg.payload
         if (p.size < 2) return 1
 
-        // ISO 15765-4 CAN includes a 1-byte NODI DTC count at index 1 (`43 <count> <hi> <lo>...`).
+        val bodyLen = p.size - 1
+        val countByte = p[1].toInt() and 0xFF
+        val maxPairsAfterCount = (p.size - 2) / 2
+
+        // ISO 15765-4 CAN normally carries a 1-byte NODI DTC count (`43 <count> <hi> <lo>...`),
+        // except non-standard CAN adapters/ECUs that omit the count byte cleanly.
         if (msg.framing == WireFraming.ISO_TP_CAN11 ||
             msg.framing == WireFraming.ISO_TP_CAN29 ||
             msg.framing == WireFraming.HEADERLESS_MULTIFRAME ||
             protocolFamily == ProtocolFamily.CAN_11BIT ||
             protocolFamily == ProtocolFamily.CAN_29BIT
         ) {
-            return 2
+            return if (bodyLen >= 2 && bodyLen % 2 == 0 && countByte > maxPairsAfterCount) 1 else 2
         }
 
         if (msg.framing == WireFraming.LEGACY_HEADER || protocolFamily == ProtocolFamily.LEGACY) {
-            return 1
+            return if (bodyLen % 2 == 1 && countByte <= 0x40) 2 else 1
         }
 
         // Bare headerless heuristic when protocol family is unknown:
         // Since each DTC is 2 bytes, an odd payload count after the SID proves byte 1 is a NODI count,
         // including multi-frame bare responses where the total count spans more than one line.
-        val countByte = p[1].toInt() and 0xFF
-        return if ((p.size - 1) % 2 == 1 && countByte <= 0x40) 2 else 1
+        return if (bodyLen % 2 == 1 && countByte <= 0x40) 2 else 1
     }
 }

@@ -391,12 +391,16 @@ fun KiviTunerObdRoot(
                 // Diagnostics full-page detail screens
                 composable(AppRoutes.DIAGNOSTICS_DTC) {
                     LaunchedEffect(Unit) {
-                        if (container.connectionState.value.isSessionActive &&
-                            container.diagnosticSnapshot.value.dtcScan == null
-                        ) {
+                        val existing = container.diagnosticSnapshot.value.dtcScan
+                        val freshEnough = existing != null &&
+                            (System.currentTimeMillis() - existing.scannedAtMs) < 2_500L
+                        if (container.connectionState.value.isSessionActive && !freshEnough) {
                             delay(240L)
+                            val latest = container.diagnosticSnapshot.value.dtcScan
+                            val stillStale = latest == null ||
+                                (System.currentTimeMillis() - latest.scannedAtMs) >= 2_500L
                             if (container.connectionState.value.isSessionActive &&
-                                container.diagnosticSnapshot.value.dtcScan == null &&
+                                stillStale &&
                                 container.diagnosticSnapshot.value.busyOperation == null
                             ) {
                                 container.runDtcScan()

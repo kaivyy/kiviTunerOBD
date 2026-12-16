@@ -124,7 +124,8 @@ object IsoTpReassembler {
             }
 
             // 1b. Spaceless 11-bit CAN fallback if clone ignores ATS1 (e.g. `7E804410C0BB8`).
-            if (protocolFamily == ProtocolFamily.CAN_11BIT &&
+            if ((protocolFamily == ProtocolFamily.CAN_11BIT ||
+                    (protocolFamily == ProtocolFamily.UNKNOWN && tokens[0].startsWith("7", ignoreCase = true))) &&
                 tokens.size == 1 &&
                 tokens[0].length >= 7 &&
                 tokens[0].length % 2 == 1 &&
@@ -132,7 +133,10 @@ object IsoTpReassembler {
             ) {
                 val ecu = tokens[0].substring(0, 3).uppercase()
                 val bodyBytes = parseCompactHexBytes(tokens[0].substring(3))
-                if (bodyBytes != null) {
+                if (bodyBytes != null &&
+                    bodyBytes.isNotEmpty() &&
+                    ((bodyBytes[0] ushr 4) in 0..2 || isObdOrKwpResponseSid(bodyBytes[0]) || bodyBytes[0] == 0x59)
+                ) {
                     ingestIsoTpFrame(ecu, bodyBytes, WireFraming.ISO_TP_CAN11, pending, completed)
                     continue
                 }
@@ -375,6 +379,15 @@ object IsoTpReassembler {
                         payload = transfer.bytes.take(transfer.expectedLength).toByteArrayFromInts(),
                         framing = transfer.framing,
                         sequenceError = transfer.sequenceError
+                    )
+                }
+            }
+            else -> {
+                if (frameBytes.size >= 2 && (isObdOrKwpResponseSid(frameBytes[0]) || frameBytes[0] == 0x59)) {
+                    completed += EcuMessage(
+                        ecuAddress = ecu,
+                        payload = frameBytes.toByteArrayFromInts(),
+                        framing = framing
                     )
                 }
             }

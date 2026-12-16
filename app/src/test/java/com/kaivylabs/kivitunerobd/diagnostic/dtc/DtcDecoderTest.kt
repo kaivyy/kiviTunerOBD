@@ -1,7 +1,9 @@
 package com.kaivylabs.kivitunerobd.diagnostic.dtc
 
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
+import com.kaivylabs.kivitunerobd.diagnostic.obd.EcuMessage
 import com.kaivylabs.kivitunerobd.diagnostic.obd.IsoTpReassembler
+import com.kaivylabs.kivitunerobd.diagnostic.obd.WireFraming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -142,5 +144,76 @@ class DtcDecoderTest {
         assertTrue(DtcCatalog.describe("C0035") != null)
         assertTrue(DtcCatalog.describe("B0001") != null)
         assertTrue(DtcCatalog.describe("U0100") != null)
+    }
+
+    @Test
+    fun legacy_kwp2000_count_prefixed_modes_03_07_and_countless_can_decode_cleanly() {
+        fun kwpHex(vararg bytes: Int): String {
+            val cs = bytes.sum() and 0xFF
+            return (bytes.toList() + cs).joinToString(" ") { "%02X".format(it and 0xFF) }
+        }
+
+        val kwpZero = IsoTpReassembler.parseAndReassemble(
+            listOf(kwpHex(0x82, 0xF1, 0x10, 0x43, 0x00)),
+            ProtocolFamily.LEGACY
+        )
+        assertTrue(DtcDecoder.hasCompleteCodeList(kwpZero.single(), ProtocolFamily.LEGACY))
+        assertTrue(DtcDecoder.decodeModeResponse(kwpZero, DtcStatus.STORED, ProtocolFamily.LEGACY, 1L).isEmpty())
+
+        val kwpOneStored = IsoTpReassembler.parseAndReassemble(
+            listOf(kwpHex(0x84, 0xF1, 0x10, 0x43, 0x01, 0x01, 0x13)),
+            ProtocolFamily.LEGACY
+        )
+        assertTrue(DtcDecoder.hasCompleteCodeList(kwpOneStored.single(), ProtocolFamily.LEGACY))
+        assertEquals(
+            listOf("P0113"),
+            DtcDecoder.decodeModeResponse(kwpOneStored, DtcStatus.STORED, ProtocolFamily.LEGACY, 1L).map { it.code }
+        )
+
+        val kwpOnePending = IsoTpReassembler.parseAndReassemble(
+            listOf(kwpHex(0x84, 0xF1, 0x10, 0x47, 0x01, 0x01, 0x13)),
+            ProtocolFamily.LEGACY
+        )
+        assertTrue(DtcDecoder.hasCompleteCodeList(kwpOnePending.single(), ProtocolFamily.LEGACY))
+        assertEquals(
+            listOf("P0113"),
+            DtcDecoder.decodeModeResponse(kwpOnePending, DtcStatus.PENDING, ProtocolFamily.LEGACY, 1L).map { it.code }
+        )
+
+        val kwpTwoStored = IsoTpReassembler.parseAndReassemble(
+            listOf(kwpHex(0x86, 0xF1, 0x10, 0x43, 0x02, 0x01, 0x13, 0x01, 0x02)),
+            ProtocolFamily.LEGACY
+        )
+        assertTrue(DtcDecoder.hasCompleteCodeList(kwpTwoStored.single(), ProtocolFamily.LEGACY))
+        assertEquals(
+            listOf("P0113", "P0102"),
+            DtcDecoder.decodeModeResponse(kwpTwoStored, DtcStatus.STORED, ProtocolFamily.LEGACY, 1L).map { it.code }
+        )
+
+        // Non-standard CAN frame without NODI count byte (`7E8 03 43 01 13`)
+        val countlessCan = IsoTpReassembler.parseAndReassemble(
+            listOf("7E8 03 43 01 13"),
+            ProtocolFamily.CAN_11BIT
+        )
+        assertTrue(DtcDecoder.hasCompleteCodeList(countlessCan.single(), ProtocolFamily.CAN_11BIT))
+        assertEquals(
+            listOf("P0113"),
+            DtcDecoder.decodeModeResponse(countlessCan, DtcStatus.STORED, ProtocolFamily.CAN_11BIT, 1L).map { it.code }
+        )
+
+        // Truncated CAN payload claiming 3 codes when only 2 fit must still fail completeness check.
+        val truncatedCan = EcuMessage(
+            ecuAddress = "7E8",
+            payload = byteArrayOf(0x43, 0x03, 0x01, 0x23, 0x04, 0x56),
+            framing = WireFraming.ISO_TP_CAN11
+        )
+        assertFalse(DtcDecoder.hasCompleteCodeList(truncatedCan, ProtocolFamily.CAN_11BIT))
+
+        // Multi-line bare clone responses form a complete group together.
+        val bareMulti = IsoTpReassembler.parseAndReassemble(
+            listOf("430301230456", "4307890000"),
+            ProtocolFamily.UNKNOWN
+        )
+        assertTrue(DtcDecoder.hasCompleteBareGroup(bareMulti, 0x43, ProtocolFamily.UNKNOWN))
     }
 }

@@ -430,6 +430,7 @@ class LivePollingEngine(
         loopJob = null
         job?.cancel()
         runCatching { job?.join() }
+        session.activeFastAtst = null
         if (hasPendingUiSnapshot) {
             _snapshot.value = store.snapshot()
             hasPendingUiSnapshot = false
@@ -520,20 +521,31 @@ class LivePollingEngine(
                             return false
                         }
                         fastAtstState = FastAtstState.REVERTED
+                        session.activeFastAtst = null
                     }
                     is ObdOutcome.Success -> {
                         val lines = ElmResponseNormalizer.normalizeLines(res.value, fastAtstCommand)
                         val accepted = lines.any { it.equals("OK", ignoreCase = true) } &&
                             ElmResponseNormalizer.classifyAdapterError(lines, res.value) == null
-                        fastAtstState = if (accepted) FastAtstState.APPLIED else FastAtstState.REVERTED
+                        if (accepted) {
+                            fastAtstState = FastAtstState.APPLIED
+                            session.activeFastAtst = fastAtstCommand to baselineAtstCommand
+                        } else {
+                            fastAtstState = FastAtstState.REVERTED
+                            session.activeFastAtst = null
+                        }
                     }
-                    else -> fastAtstState = FastAtstState.REVERTED
+                    else -> {
+                        fastAtstState = FastAtstState.REVERTED
+                        session.activeFastAtst = null
+                    }
                 }
             }
             return true
         }
         if (suspiciousMissOrTimeout && fastAtstState == FastAtstState.APPLIED && ++fastAtstIssueStreak >= 2) {
             fastAtstState = FastAtstState.REVERTED
+            session.activeFastAtst = null
             when (val res = session.executeRaw(baselineAtstCommand, timeoutMs = pollTimeoutMs)) {
                 is ObdOutcome.TransportFailure -> {
                     onLinkLost(res.reason)
@@ -604,6 +616,7 @@ class LivePollingEngine(
         if (fastAtstState == FastAtstState.APPLIED) {
             fastAtstState = FastAtstState.REVERTED
             fastAtstIssueStreak = 0
+            session.activeFastAtst = null
         }
         val extras = negotiatedInitCommands.ifEmpty {
             (vehicleProfile.defaultElmInitCommands() + customInitCommands).distinct()

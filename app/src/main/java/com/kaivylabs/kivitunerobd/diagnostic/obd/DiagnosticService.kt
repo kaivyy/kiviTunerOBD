@@ -147,6 +147,37 @@ class DiagnosticService(
                 notes += "Mode 03 unavailable: ${describeOutcomeFailure(storedOutcome)}."
                 return@withPollingSuspended scanJobdLegacyDtcs(now, notes)
             }
+            if (storedOutcome is ObdOutcome.NegativeResponse &&
+                (protocolFamily == ProtocolFamily.CAN_11BIT || protocolFamily == ProtocolFamily.CAN_29BIT)
+            ) {
+                val (usedCmd, udsRes) = queryUdsDtcsWithMaskFallback(timeoutMs = 4_500L, notes = notes)
+                if (udsRes is ObdOutcome.TransportFailure ||
+                    (udsRes is ObdOutcome.Timeout && !udsRes.resynced)
+                ) {
+                    return@withPollingSuspended udsRes.asFailure()
+                }
+                if (udsRes is ObdOutcome.Success) {
+                    val valid = udsRes.value.filter { msg ->
+                        val payload = msg.payload
+                        payload.size >= 3 && payload[1] == 0x02.toByte() && (payload.size - 3) % 4 == 0
+                    }
+                    if (valid.isNotEmpty()) {
+                        val decoded = UdsAndZevEngine.decodeUdsDtcs(valid, now)
+                        notes += "Mode 03 rejected (${describeOutcomeFailure(storedOutcome)}); queried Default-Session UDS $usedCmd."
+                        return@withPollingSuspended ObdOutcome.Success(
+                            DtcScanResult(
+                                stored = decoded.records.filter { it.status == DtcStatus.STORED },
+                                pending = decoded.records.filter { it.status == DtcStatus.PENDING },
+                                permanent = emptyList(),
+                                milOn = decoded.milOn,
+                                ecuReportedDtcCount = decoded.records.size,
+                                modeNotes = notes.distinct(),
+                                scannedAtMs = now
+                            )
+                        )
+                    }
+                }
+            }
             return@withPollingSuspended storedOutcome.asFailure()
         }
 
@@ -176,18 +207,6 @@ class DiagnosticService(
             else -> notes += "Mode 0A unavailable: ${describeOutcomeFailure(res0A)}."
         }
 
-        if (stored.isEmpty() && vehicleProfile.group == ProtocolGroup.JOBD_JAPAN) {
-            val jobdFallback = scanJobdLegacyDtcs(now, notes)
-            if (jobdFallback is ObdOutcome.Success) {
-                stored = jobdFallback.value.stored
-                pending = (pending + jobdFallback.value.pending).distinctBy { it.ecuAddress to it.code }
-            } else if (jobdFallback is ObdOutcome.TransportFailure ||
-                (jobdFallback is ObdOutcome.Timeout && !jobdFallback.resynced)
-            ) {
-                return@withPollingSuspended jobdFallback.asFailure()
-            }
-        }
-
         var milOn: Boolean? = null
         var ecuDtcCount: Int? = null
         val milOutcome = queryMessages("0101", requestedService = 0x01)
@@ -197,8 +216,58 @@ class DiagnosticService(
                 milOn = readiness.milOn
                 ecuDtcCount = readiness.confirmedDtcCount
             }
-        } else if (milOutcome is ObdOutcome.TransportFailure) {
+        } else if (milOutcome is ObdOutcome.TransportFailure ||
+            (milOutcome is ObdOutcome.Timeout && !milOutcome.resynced)
+        ) {
             return@withPollingSuspended milOutcome
+        }
+
+        val milOrCountActive = milOn == true || (ecuDtcCount ?: 0) > 0
+        val noObdCodesFound = stored.isEmpty() && pending.isEmpty() && permanent.isEmpty()
+        if ((vehicleProfile.group == ProtocolGroup.JOBD_JAPAN && stored.isEmpty()) ||
+            (noObdCodesFound && supportsKwpServices && milOrCountActive)
+        ) {
+            val jobdFallback = scanJobdLegacyDtcs(now, notes)
+            if (jobdFallback is ObdOutcome.Success) {
+                stored = (stored + jobdFallback.value.stored).distinctBy { it.ecuAddress to it.code }
+                pending = (pending + jobdFallback.value.pending).distinctBy { it.ecuAddress to it.code }
+            } else if (jobdFallback is ObdOutcome.TransportFailure ||
+                (jobdFallback is ObdOutcome.Timeout && !jobdFallback.resynced)
+            ) {
+                return@withPollingSuspended jobdFallback.asFailure()
+            }
+        }
+
+        if (stored.isEmpty() && pending.isEmpty() && permanent.isEmpty() &&
+            milOrCountActive &&
+            (protocolFamily == ProtocolFamily.CAN_11BIT || protocolFamily == ProtocolFamily.CAN_29BIT)
+        ) {
+            val (usedCmd, udsRes) = queryUdsDtcsWithMaskFallback(timeoutMs = 4_500L, notes = notes)
+            if (udsRes is ObdOutcome.TransportFailure ||
+                (udsRes is ObdOutcome.Timeout && !udsRes.resynced)
+            ) {
+                return@withPollingSuspended udsRes.asFailure()
+            }
+            if (udsRes is ObdOutcome.Success) {
+                val valid = udsRes.value.filter { msg ->
+                    val payload = msg.payload
+                    payload.size >= 3 && payload[1] == 0x02.toByte() && (payload.size - 3) % 4 == 0
+                }
+                if (valid.isNotEmpty()) {
+                    val decoded = UdsAndZevEngine.decodeUdsDtcs(valid, now)
+                    if (decoded.records.isNotEmpty()) {
+                        stored = decoded.records.filter { it.status == DtcStatus.STORED }
+                        pending = decoded.records.filter { it.status == DtcStatus.PENDING }
+                        notes += "Mode 03/07/0A reported 0 codes while MIL/0101 was active; read via UDS $usedCmd."
+                    }
+                }
+            }
+        }
+
+        if (stored.isEmpty() && pending.isEmpty() && permanent.isEmpty() && milOrCountActive) {
+            notes += "ECU reported MIL ON / ${ecuDtcCount ?: 0} fault(s) in PID 0101, " +
+                "but Mode 03/07/0A and fallback scans returned 0 codes. Try the matching JOBD/UDS profile, " +
+                "scan Transmission (TCM), or verify the adapter supports multi-frame responses."
         }
 
         ObdOutcome.Success(
@@ -208,7 +277,7 @@ class DiagnosticService(
                 permanent = permanent,
                 milOn = milOn,
                 ecuReportedDtcCount = ecuDtcCount,
-                modeNotes = notes,
+                modeNotes = notes.distinct(),
                 scannedAtMs = now
             )
         )
@@ -900,7 +969,7 @@ class DiagnosticService(
     }
 
     private suspend fun scanJobdLegacyDtcs(now: Long, notes: MutableList<String>): ObdOutcome<DtcScanResult> {
-        val legacyModes = listOf("13" to 0x13, "1800FF00" to 0x18)
+        val legacyModes = listOf("13" to 0x13, "1800FF00" to 0x18, "1802FF00" to 0x18, "1802FFFF" to 0x18)
         var confirmed = false
         var lastFailure: ObdOutcome<Nothing>? = null
         val records = mutableListOf<DtcRecord>()
@@ -910,7 +979,11 @@ class DiagnosticService(
                     val valid = outcome.value.filter { msg ->
                         val data = msg.payload
                         if (service == 0x13) {
-                            (data.size - 1) % 2 == 0
+                            data.isNotEmpty() && (
+                                (data.size - 1) % 2 == 0 ||
+                                    (data.size >= 2 && (data.size - 1) % 2 == 1 &&
+                                        (data[1].toInt() and 0xFF) <= (data.size - 2) / 2)
+                                )
                         } else {
                             data.size >= 2 && data.size >= 2 + 3 * (data[1].toInt() and 0xFF)
                         }
@@ -1159,8 +1232,20 @@ class DiagnosticService(
         val messages = IsoTpReassembler.parseCompleteMessages(lines, protocolFamily)
         val expectedSid = (requestedService + 0x40).toByte()
         val readsGenericDtcs = requestedService == 0x03 || requestedService == 0x07 || requestedService == 0x0A
-        val positive = messages.filter {
-            it.payload.firstOrNull() == expectedSid && (!readsGenericDtcs || DtcDecoder.hasCompleteCodeList(it, protocolFamily))
+        val matchingSid = messages.filter { it.payload.firstOrNull() == expectedSid }
+        val positive = if (!readsGenericDtcs) {
+            matchingSid
+        } else if (matchingSid.size > 1 && matchingSid.all { it.framing == WireFraming.BARE }) {
+            val allIndividuallyComplete = matchingSid.all { DtcDecoder.hasCompleteCodeList(it, protocolFamily) }
+            if (allIndividuallyComplete ||
+                DtcDecoder.hasCompleteBareGroup(matchingSid, expectedSid.toInt() and 0xFF, protocolFamily)
+            ) {
+                matchingSid
+            } else {
+                emptyList()
+            }
+        } else {
+            matchingSid.filter { DtcDecoder.hasCompleteCodeList(it, protocolFamily) }
         }
         if (positive.isNotEmpty()) return ObdOutcome.Success(positive)
         return IsoTpReassembler.extractNegativeResponse(messages, requestedService)

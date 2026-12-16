@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.2.5] - 2026-12-16 (DTC Scan Reliability, ATST Diagnostic Restore, KWP/UDS Fallbacks & Adapter Guide)
+
+### Fixed
+- **Baseline `ATST` restoration during suspended diagnostics (`Elm327Session`, `LivePollingEngine`)**: Tracks the active fast-polling `ATST` override (`ATST28`/`ATST18` paired with baseline `ATST62`/`ATST32`), automatically restores baseline `ATST` on top-level `withPollingSuspended` entry so Mode `03`/`07`/`0A`/KWP/UDS DTC queries do not prematurely time out with `NO DATA`, and re-applies fast `ATST` in `NonCancellable` `finally` (clearing state on failure, revert, or stop).
+- **KWP2000 count-byte, count-less CAN & clone ELM327 DTC decoding (`DtcDecoder`, `IsoTpReassembler`, `DiagnosticService`)**:
+  - Fixed `DtcDecoder` (`dtcStartOffset`, `hasCompleteCodeList`) to decode count-prefixed legacy KWP2000 Mode `03`/`07`/`0A` replies (`43 00`, `43 01 01 13`, `47 01 01 13`) and non-standard CAN frames omitting the count byte (`7E8 03 43 01 13`) while continuing to reject truncated frames.
+  - Added `DtcDecoder.hasCompleteBareGroup` (`countByte > 0 && countByte <= totalPairs`) and whole-group evaluation in `DiagnosticService.queryMessages` so multi-line bare clone responses split across lines decode every DTC instead of keeping only one line.
+  - Extended `IsoTpReassembler` spaceless 11-bit CAN fallback (`7E80443010113`) to `ProtocolFamily.UNKNOWN` (header starting with `7`) and added a fallback branch in `ingestIsoTpFrame` for PCI-stripped clone CAN frames (`7E8 43 01 01 13`).
+- **KWP2000 Mode `13`/`18`, `0101` MIL-ON UDS/KWP fallbacks & mismatch warning (`JobdMode21Engine`, `DiagnosticService`)**:
+  - Updated `JobdMode21Engine.parseKwpMode13Or18Dtcs` to handle both ISO 14230-3 count-prefixed (`53 <count> <DTC...>`) and legacy count-less (`53 <DTC...>`) Mode `13` responses.
+  - Expanded legacy KWP DTC probing to `13`, `1800FF00`, `1802FF00`, and `1802FFFF`.
+  - Queried `0101` (`milOn`, `ecuDtcCount`) before empty-result fallbacks; added Default-Session UDS `19 02` fallback on CAN (when Mode `03` returns an NRC or Modes `03`/`07`/`0A` are empty while `milOn == true || ecuDtcCount > 0`) and KWP fallback when `supportsKwpServices && milOrCountActive`; added an explicit `MIL ON / PID 0101` mismatch note when all scan modes still return `0` codes.
+
+### Improved
+- **Fresh DTC auto-rescan, MIL-ON visibility & Adapter Buying Guide (`KiviTunerObdRoot`, `DiagnosticResultSheets`, `DashboardScreen`, `HowToUseScreen`)**:
+  - Automatically re-runs the DTC scan when opening `Diagnostics -> DTC` if the cached `dtcScan` is `>= 2,500 ms` old so newly induced faults (such as disconnecting an air-filter/IAT/MAF sensor) appear immediately without stale results.
+  - Added a danger `InfoBox` in `DiagnosticResultSheets` whenever `totalCount == 0` while `milOn == true || ecuReportedDtcCount > 0`, and surfaced `"MIL ON"` / `"MIL NYALA"` as the primary status label on `DashboardScreen`.
+  - Updated `HowToUseScreen` `Adapter Buying Tips` (EN/ID) to distinguish standard `ELM327 v1.5` (`PIC18F25K80`, Pin 7 K-Line/CAN), proprietary encrypted dongles (`ThinkDiag` / `Kingbolen Ediag` / handheld `YA`/`S`-series that do not speak ELM327 AT commands), and `USB FTDI` cables required for true OBD-1 (`GM ALDL` / Honda 4-pin).
+
+### Verified
+- Added regression unit tests in `DtcDecoderTest`, `IsoTpReassemblerTest`, and `DiagnosticServiceTest`.
+- Local Gradle verification passed with `37` test suites (`182` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 7`, `versionName = "0.2.5"`).
+
 ## [0.2.4] - 2026-12-12 (Direct USB K-Line / Honda PGM-FI, Live AFR Monitoring & Raw FTDI Auto Mode)
 
 ### Added

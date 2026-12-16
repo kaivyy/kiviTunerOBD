@@ -103,10 +103,11 @@ fun DashboardScreen(
 
     val dtcScan = diagnosticSnapshot.dtcScan
     val diagPrimary = when {
-        dtcScan != null -> if (dtcScan.totalCount == 0) {
-            kiviText("No DTCs", "Tidak ada DTC")
-        } else {
-            "${dtcScan.totalCount} DTCs"
+        dtcScan != null -> when {
+            dtcScan.totalCount > 0 -> "${dtcScan.totalCount} DTCs"
+            dtcScan.milOn == true || (dtcScan.ecuReportedDtcCount ?: 0) > 0 ->
+                kiviText("MIL ON", "MIL NYALA")
+            else -> kiviText("No DTCs", "Tidak ada DTC")
         }
         connectionState.isSessionActive -> kiviText("Scan ready", "Siap pindai")
         else -> kiviText("Awaiting scan", "Menunggu scan")
