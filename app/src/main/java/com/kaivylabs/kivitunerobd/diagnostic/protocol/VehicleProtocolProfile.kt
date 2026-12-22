@@ -99,7 +99,7 @@ enum class VehicleProtocolProfile(
         transportMode = ProtocolTransportMode.RAW_USB_KLINE,
         defaultAtProtocolCode = '5',
         defaultBaud = 10400,
-        supportsMode01Fallback = false
+        supportsMode01Fallback = true
     ),
     DOIP_ETHERNET_UDS(
         id = "DOIP_ETHERNET_UDS",

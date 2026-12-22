@@ -10,12 +10,14 @@ import com.kaivylabs.kivitunerobd.diagnostic.obd.DiagnosticService
 import com.kaivylabs.kivitunerobd.diagnostic.obd.IsoTpReassembler
 import com.kaivylabs.kivitunerobd.diagnostic.obd.LivePollingEngine
 import com.kaivylabs.kivitunerobd.diagnostic.obd.LiveTelemetryStore
+import com.kaivylabs.kivitunerobd.diagnostic.obd.PidDiscoveryService
 import com.kaivylabs.kivitunerobd.diagnostic.obd.PollingScope
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.transport.ObdTransport
 import com.kaivylabs.kivitunerobd.transport.TransportCapabilities
 import com.kaivylabs.kivitunerobd.transport.TransportType
 import com.kaivylabs.kivitunerobd.transport.usb.RawSerialProtocolBridge
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
@@ -585,5 +587,451 @@ class MultiVehicleProtocolTest {
         assertEquals(14.2, latest.getValue(0x42).value, 0.05)
 
         bridge.close()
+    }
+
+    @Test
+    fun `raw kline honda pgm fi discovers 0120 0140 pids and streams live data via LivePollingEngine`() = runBlocking {
+        val table17Body = byteArrayOf(
+            0x02, 0x18, 0x71, 0x17,
+            0x05, 0xDC.toByte(), // d[0..1] RPM = 1500
+            0x18, 0x20,          // d[2]=TPS V, d[3]=32 (20.0% TPS)
+            0x40, 0x7A,          // d[4]=ECT V, d[5]=122 (82 C)
+            0x40, 0x48,          // d[6]=IAT V, d[7]=72 (32 C)
+            0x40, 0x22,          // d[8]=MAP V, d[9]=34 kPa
+            0x7C,                // d[10]=124 -> 12.4V battery
+            0x01, 0x2C,          // d[11..12]=Injector PW
+            0x9E.toByte(),       // d[13]=158 -> +15.0 deg timing
+            0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        val table17Reply = RawKlineProtocols.HondaKeihin.buildPacket(table17Body)
+
+        val ch = Channel<ByteArray>(Channel.UNLIMITED)
+        val hondaMock = object : ObdTransport {
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override val transportType: TransportType = TransportType.USB_OTG
+            override val capabilities = TransportCapabilities(64, false, "MockHondaLive")
+            override var isOpen: Boolean = false
+            override val generationId: Long = 10L
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                when {
+                    bytes.contentEquals(RawKlineProtocols.HondaKeihin.WAKEUP_PACKET) ->
+                        ch.trySend(bytes + byteArrayOf(0x0E, 0x04, 0x72, 0x7C))
+                    bytes.contentEquals(RawKlineProtocols.HondaKeihin.INIT_PACKET) ->
+                        ch.trySend(bytes + byteArrayOf(0x02, 0x04, 0x00, 0xFA.toByte()))
+                    bytes.contentEquals(RawKlineProtocols.HondaKeihin.readTablePacket(0x17)) ->
+                        ch.trySend(bytes + table17Reply)
+                }
+            }
+        }
+
+        val bridge = RawSerialProtocolBridge(
+            rawTransport = hondaMock,
+            profile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            baudRate = 10400,
+            responseTimeoutMs = 200L,
+            breakController = { true },
+            applyHardwareDelays = false
+        )
+        bridge.open()
+
+        val session = Elm327Session(bridge)
+        val initReport = (Elm327Initializer(
+            session = session,
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProbeTimeoutMs = 500L,
+                vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT
+            )
+        ).initialize("Honda FTDI") as ObdOutcome.Success).value
+
+        assertTrue(VehicleProtocolProfile.RAW_KLINE_DIRECT.supportsMode01Fallback)
+        assertTrue(initReport.jobdLocalPids.isEmpty())
+
+        val discovered = PidDiscoveryService.discoverMode01(
+            session = session,
+            protocolFamily = initReport.protocol.family,
+            initialBlock00 = initReport.initialSupportedPids
+        )
+        val expectedPids = setOf(0x05, 0x0B, 0x0C, 0x0E, 0x0F, 0x11, 0x42)
+        assertEquals(expectedPids, discovered.pollableSensorPids)
+        assertFalse(0x0D in discovered.pollableSensorPids)
+
+        val store = LiveTelemetryStore()
+        store.startSession(discovered.pollableSensorPids)
+        val engine = LivePollingEngine(
+            session = session,
+            protocol = initReport.protocol,
+            store = store,
+            supportsMultiPid = false,
+            pollTimeoutMs = 500L,
+            atrvIntervalMs = 60_000L,
+            minUiEmitIntervalMs = 0L,
+            vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            mode01AdvertisedPids = null,
+            jobdLocalPids = initReport.jobdLocalPids
+        )
+        engine.setScope(PollingScope.LIVE_DATA)
+        engine.start(this)
+
+        val allDecoded = withTimeoutOrNull(2_000L) {
+            while (!store.snapshot().latestReadings.keys.containsAll(expectedPids)) {
+                delay(20L)
+            }
+            true
+        } ?: false
+        engine.stop()
+
+        assertTrue("Expected all Honda K-Line live PIDs to stream, got ${store.snapshot().latestReadings.keys}", allDecoded)
+        val latest = store.snapshot().latestReadings
+        assertEquals(1500.0, latest.getValue(0x0C).value, 0.5)
+        assertEquals(20.0, latest.getValue(0x11).value, 0.5)
+        assertEquals(82.0, latest.getValue(0x05).value, 0.5)
+        assertEquals(34.0, latest.getValue(0x0B).value, 0.5)
+        assertEquals(15.0, latest.getValue(0x0E).value, 0.5)
+        assertEquals(32.0, latest.getValue(0x0F).value, 0.5)
+        assertEquals(12.4, latest.getValue(0x42).value, 0.05)
+
+        bridge.close()
+    }
+
+    @Test
+    fun `raw kline direct iso 14230 mode 01 car streams live data via LivePollingEngine`() = runBlocking {
+        val start33 = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket(targetAddr = 0x33)
+        val req0100 = RawKlineProtocols.Kwp2000Direct.buildFrame(0x33, 0xF1, byteArrayOf(0x01, 0x00))
+        val req010C = RawKlineProtocols.Kwp2000Direct.buildFrame(0x33, 0xF1, byteArrayOf(0x01, 0x0C))
+        val req0105 = RawKlineProtocols.Kwp2000Direct.buildFrame(0x33, 0xF1, byteArrayOf(0x01, 0x05))
+        val req010D = RawKlineProtocols.Kwp2000Direct.buildFrame(0x33, 0xF1, byteArrayOf(0x01, 0x0D))
+
+        fun ecuReply(payload: ByteArray): ByteArray =
+            RawKlineProtocols.Kwp2000Direct.buildFrame(0xF1, 0x10, payload)
+
+        val ch = Channel<ByteArray>(Channel.UNLIMITED)
+        val mockCar = object : ObdTransport {
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override val transportType: TransportType = TransportType.USB_OTG
+            override val capabilities = TransportCapabilities(64, false, "MockIso14230Mode01")
+            override var isOpen: Boolean = false
+            override val generationId: Long = 11L
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                when {
+                    bytes.contentEquals(start33) ->
+                        ch.trySend(bytes + ecuReply(byteArrayOf(0xC1.toByte(), 0xEF.toByte(), 0x8F.toByte())))
+                    // Advertises PID 0x05, 0x0C, 0x0D (0x08 0x18 0x00 0x00)
+                    bytes.contentEquals(req0100) ->
+                        ch.trySend(bytes + ecuReply(byteArrayOf(0x41, 0x00, 0x08, 0x18, 0x00, 0x00)))
+                    bytes.contentEquals(req010C) ->
+                        ch.trySend(bytes + ecuReply(byteArrayOf(0x41, 0x0C, 0x0F, 0xA0.toByte()))) // 1000 RPM
+                    bytes.contentEquals(req0105) ->
+                        ch.trySend(bytes + ecuReply(byteArrayOf(0x41, 0x05, 0x80.toByte()))) // 88 C
+                    bytes.contentEquals(req010D) ->
+                        ch.trySend(bytes + ecuReply(byteArrayOf(0x41, 0x0D, 0x3C))) // 60 km/h
+                }
+            }
+        }
+
+        val bridge = RawSerialProtocolBridge(
+            rawTransport = mockCar,
+            profile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            baudRate = 10400,
+            responseTimeoutMs = 200L,
+            breakController = { true },
+            applyHardwareDelays = false
+        )
+        bridge.open()
+
+        val session = Elm327Session(bridge)
+        val initReport = (Elm327Initializer(
+            session = session,
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProbeTimeoutMs = 500L,
+                vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT
+            )
+        ).initialize("FTDI ISO14230") as ObdOutcome.Success).value
+
+        val discovered = PidDiscoveryService.discoverMode01(
+            session = session,
+            protocolFamily = initReport.protocol.family,
+            initialBlock00 = initReport.initialSupportedPids
+        )
+        val expectedPids = setOf(0x05, 0x0C, 0x0D)
+        assertEquals(expectedPids, discovered.pollableSensorPids)
+
+        val store = LiveTelemetryStore()
+        store.startSession(discovered.pollableSensorPids)
+        val engine = LivePollingEngine(
+            session = session,
+            protocol = initReport.protocol,
+            store = store,
+            supportsMultiPid = false,
+            pollTimeoutMs = 500L,
+            atrvIntervalMs = 60_000L,
+            minUiEmitIntervalMs = 0L,
+            vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            mode01AdvertisedPids = null,
+            jobdLocalPids = initReport.jobdLocalPids
+        )
+        engine.setScope(PollingScope.LIVE_DATA)
+        engine.start(this)
+
+        val allDecoded = withTimeoutOrNull(2_000L) {
+            while (!store.snapshot().latestReadings.keys.containsAll(expectedPids)) {
+                delay(20L)
+            }
+            true
+        } ?: false
+        engine.stop()
+
+        assertTrue("Expected ISO-14230 Mode 01 live PIDs to stream", allDecoded)
+        val latest = store.snapshot().latestReadings
+        assertEquals(1000.0, latest.getValue(0x0C).value, 0.01)
+        assertEquals(88.0, latest.getValue(0x05).value, 0.01)
+        assertEquals(60.0, latest.getValue(0x0D).value, 0.01)
+
+        bridge.close()
+    }
+
+    @Test
+    fun `raw kline direct mode 21 sends 3E keepalive while paused and uses physical ecu address after functional wakeup`() = runBlocking {
+        val start33 = RawKlineProtocols.Kwp2000Direct.startCommunicationPacket(targetAddr = 0x33)
+        val req0100Func = RawKlineProtocols.Kwp2000Direct.buildFrame(0x33, 0xF1, byteArrayOf(0x01, 0x00))
+        val req3EFunc = RawKlineProtocols.Kwp2000Direct.testerPresentPacket(targetAddr = 0x33)
+        val req2101Phys11 = RawKlineProtocols.Kwp2000Direct.buildFrame(0x11, 0xF1, byteArrayOf(0x21, 0x01))
+
+        val ch = Channel<ByteArray>(Channel.UNLIMITED)
+        var mode21SentToPhys11 = false
+        var keepalive3ECalls = 0
+        var mode01KeepaliveAfterInit = 0
+        var initFinished = false
+
+        val mockEcu = object : ObdTransport {
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override val transportType: TransportType = TransportType.USB_OTG
+            override val capabilities = TransportCapabilities(64, false, "MockFunc33Phys11")
+            override var isOpen: Boolean = false
+            override val generationId: Long = 12L
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                when {
+                    bytes.contentEquals(start33) ->
+                        ch.trySend(
+                            bytes + RawKlineProtocols.Kwp2000Direct.buildFrame(
+                                targetAddr = 0xF1,
+                                sourceAddr = 0x11,
+                                servicePayload = byteArrayOf(0xC1.toByte(), 0xEF.toByte(), 0x8F.toByte())
+                            )
+                        )
+                    bytes.contentEquals(req0100Func) -> {
+                        if (initFinished) mode01KeepaliveAfterInit++
+                        ch.trySend(
+                            bytes + RawKlineProtocols.Kwp2000Direct.buildFrame(
+                                targetAddr = 0xF1,
+                                sourceAddr = 0x11,
+                                servicePayload = byteArrayOf(0x7F, 0x01, 0x11)
+                            )
+                        )
+                    }
+                    bytes.contentEquals(req3EFunc) -> {
+                        if (initFinished) keepalive3ECalls++
+                        ch.trySend(
+                            bytes + RawKlineProtocols.Kwp2000Direct.buildFrame(
+                                targetAddr = 0xF1,
+                                sourceAddr = 0x11,
+                                servicePayload = byteArrayOf(0x7E)
+                            )
+                        )
+                    }
+                    bytes.contentEquals(req2101Phys11) -> {
+                        mode21SentToPhys11 = true
+                        ch.trySend(
+                            bytes + RawKlineProtocols.Kwp2000Direct.buildFrame(
+                                targetAddr = 0xF1,
+                                sourceAddr = 0x11,
+                                servicePayload = byteArrayOf(
+                                    0x61, 0x01,
+                                    0x40, 0x80.toByte(),
+                                    0x0B, 0xB8.toByte(),
+                                    0x3C, 0x22, 0x40, 0x8E.toByte()
+                                )
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val bridge = RawSerialProtocolBridge(
+            rawTransport = mockEcu,
+            profile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            baudRate = 10400,
+            responseTimeoutMs = 200L,
+            breakController = { true },
+            applyHardwareDelays = false
+        )
+        bridge.open()
+
+        val session = Elm327Session(bridge)
+        val initReport = (Elm327Initializer(
+            session = session,
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProbeTimeoutMs = 500L,
+                vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT
+            )
+        ).initialize("FTDI Func33") as ObdOutcome.Success).value
+        assertTrue(mode21SentToPhys11)
+        assertTrue(initReport.jobdLocalPids.isNotEmpty())
+        initFinished = true
+
+        val fakeClock = AtomicLong(10_000L)
+        val store = LiveTelemetryStore()
+        store.startSession(initReport.jobdSupportedPids)
+        val engine = LivePollingEngine(
+            session = session,
+            protocol = initReport.protocol,
+            store = store,
+            pollTimeoutMs = 250L,
+            atrvIntervalMs = 60_000L,
+            vehicleProfile = VehicleProtocolProfile.RAW_KLINE_DIRECT,
+            mode01AdvertisedPids = emptySet(),
+            jobdLocalPids = initReport.jobdLocalPids,
+            monotonicClockMs = { fakeClock.addAndGet(2_000L) }
+        )
+        engine.setScope(PollingScope.PAUSED)
+        engine.start(this)
+
+        val saw3E = withTimeoutOrNull(1_500L) {
+            while (keepalive3ECalls == 0) {
+                delay(20L)
+            }
+            true
+        } ?: false
+        engine.stop()
+
+        assertTrue("Expected 3E keepalive while paused in RAW_KLINE_DIRECT Mode 21", saw3E)
+        assertEquals(0, mode01KeepaliveAfterInit)
+
+        bridge.close()
+    }
+
+    @Test
+    fun `gm aldl bridge ignores half-duplex tx echo preceded by chatter and streams real mode 1 live data`() = runBlocking {
+        val req = GmAldlProtocol.buildMode1Request()
+        val chatterEcho = byteArrayOf(0x00) + req
+
+        // Part A: chatter + TX echo only must NOT false-connect.
+        val echoCh = Channel<ByteArray>(Channel.UNLIMITED)
+        val echoOnlyTransport = object : ObdTransport {
+            override val incomingBytes: ReceiveChannel<ByteArray> = echoCh
+            override val transportType: TransportType = TransportType.USB_OTG
+            override val capabilities = TransportCapabilities(64, false, "MockAldlEchoOnly")
+            override var isOpen: Boolean = false
+            override val generationId: Long = 13L
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; echoCh.close() }
+            override suspend fun write(bytes: ByteArray) {
+                echoCh.trySend(chatterEcho)
+            }
+        }
+        val echoBridge = RawSerialProtocolBridge(
+            rawTransport = echoOnlyTransport,
+            profile = VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER,
+            baudRate = 8192,
+            responseTimeoutMs = 150L
+        )
+        echoBridge.open()
+        val echoInitOutcome = Elm327Initializer(
+            session = Elm327Session(echoBridge),
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProbeTimeoutMs = 400L,
+                vehicleProfile = VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER
+            )
+        ).initialize("ALDL Echo Only")
+        assertTrue("Expected NoData on chatter+echo only, got $echoInitOutcome", echoInitOutcome is ObdOutcome.NoData)
+        echoBridge.close()
+
+        // Part B: chatter + TX echo + real 26-byte Opel Blazer Mode 1 frame connects and streams live data.
+        val reply = ByteArray(26)
+        reply[0] = 0xF4.toByte()
+        reply[1] = (23 + 0x55).toByte()
+        reply[2] = 0x01
+        val p = 3
+        reply[p + 4] = 40 // 1000 RPM
+        reply[p + 5] = 65 // 65 km/h
+        reply[p + 6] = 172.toByte() // 89 C
+        reply[p + 10] = 141.toByte() // 14.1 V
+        reply[p + 12] = 28 // 28 IAC steps
+        reply[25] = GmAldlProtocol.checksum(reply, 25).toByte()
+
+        val liveCh = Channel<ByteArray>(Channel.UNLIMITED)
+        val liveAldlTransport = object : ObdTransport {
+            override val incomingBytes: ReceiveChannel<ByteArray> = liveCh
+            override val transportType: TransportType = TransportType.USB_OTG
+            override val capabilities = TransportCapabilities(64, false, "MockAldlLive")
+            override var isOpen: Boolean = false
+            override val generationId: Long = 14L
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; liveCh.close() }
+            override suspend fun write(bytes: ByteArray) {
+                liveCh.trySend(chatterEcho + reply)
+            }
+        }
+        val liveBridge = RawSerialProtocolBridge(
+            rawTransport = liveAldlTransport,
+            profile = VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER,
+            baudRate = 8192,
+            responseTimeoutMs = 200L
+        )
+        liveBridge.open()
+
+        val session = Elm327Session(liveBridge)
+        val initOutcome = Elm327Initializer(
+            session = session,
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProbeTimeoutMs = 500L,
+                vehicleProfile = VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER
+            )
+        ).initialize("ALDL Live")
+        assertTrue("Expected GM ALDL init success, got $initOutcome", initOutcome is ObdOutcome.Success)
+        val initReport = (initOutcome as ObdOutcome.Success).value
+
+        val store = LiveTelemetryStore()
+        store.startSession(setOf(0x0C, 0x0D, 0x05, PidCatalog.EXT_ALDL_IAC_STEPS))
+        val engine = LivePollingEngine(
+            session = session,
+            protocol = initReport.protocol,
+            store = store,
+            supportsMultiPid = false,
+            pollTimeoutMs = 400L,
+            atrvIntervalMs = 60_000L,
+            minUiEmitIntervalMs = 0L,
+            vehicleProfile = VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER
+        )
+        engine.setScope(PollingScope.LIVE_DATA)
+        engine.start(this)
+
+        val decodedReady = withTimeoutOrNull(2_000L) {
+            while (store.snapshot().latestReadings[0x0C] == null) {
+                delay(20L)
+            }
+            true
+        } ?: false
+        engine.stop()
+
+        assertTrue("Expected GM ALDL live telemetry readings", decodedReady)
+        val latest = store.snapshot().latestReadings
+        assertEquals(1000.0, latest.getValue(0x0C).value, 0.1)
+        assertEquals(65.0, latest.getValue(0x0D).value, 0.1)
+        assertEquals(89.0, latest.getValue(0x05).value, 0.2)
+        assertEquals(28.0, latest.getValue(PidCatalog.EXT_ALDL_IAC_STEPS).value, 0.1)
+
+        liveBridge.close()
     }
 }

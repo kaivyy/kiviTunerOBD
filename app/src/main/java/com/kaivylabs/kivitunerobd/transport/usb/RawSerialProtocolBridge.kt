@@ -43,7 +43,7 @@ class RawSerialProtocolBridge(
         HONDA_KEIHIN
     }
 
-    private val _incomingBytes = Channel<ByteArray>(1)
+    private val _incomingBytes = Channel<ByteArray>(16)
     override val incomingBytes: ReceiveChannel<ByteArray> = _incomingBytes
     override val transportType: TransportType = TransportType.USB_RAW_SERIAL
     override val capabilities: TransportCapabilities = TransportCapabilities(
@@ -65,6 +65,9 @@ class RawSerialProtocolBridge(
 
     @Volatile
     private var isoTargetAddress: Int = 0x33
+
+    @Volatile
+    private var isoPhysicalAddress: Int? = null
 
     @Volatile
     private var activeHondaTableId: Int? = null
@@ -99,6 +102,7 @@ class RawSerialProtocolBridge(
             if (resp != null && resp.payload.size >= 3 && resp.payload[0] == 0xC1.toByte()) {
                 klineDialect = DirectKlineDialect.ISO_14230
                 isoTargetAddress = targetAddr
+                isoPhysicalAddress = resp.sourceAddress.toInt() and 0xFF
                 return true
             }
             return false
@@ -234,9 +238,13 @@ class RawSerialProtocolBridge(
                     emitAscii("?\r>")
                     return
                 }
+                val minReplySize = if (customAdx != null) 5 else 8
                 val frame = exchangeBinary(req, responseTimeoutMs) { raw ->
                     GmAldlProtocol.stripEchoAndExtractFrame(raw, req) { candidate ->
-                        candidate[0] == req[0] && candidate[2] == req[2] && candidate.size >= 5
+                        candidate[0] == req[0] &&
+                            candidate[2] == req[2] &&
+                            candidate.size >= minReplySize &&
+                            !candidate.contentEquals(req)
                     }
                 }
                 val response = frame?.joinToString(" ") { hex2(it.toInt()) }
@@ -419,7 +427,13 @@ class RawSerialProtocolBridge(
             emitAscii("?\r>")
             return
         }
-        val frame = RawKlineProtocols.Kwp2000Direct.buildFrame(isoTargetAddress, 0xF1, serviceBytes)
+        val serviceId = serviceBytes[0].toInt() and 0xFF
+        val targetAddr = if (serviceId in 0x01..0x0A || serviceId == 0x3E) {
+            isoTargetAddress
+        } else {
+            isoPhysicalAddress ?: isoTargetAddress
+        }
+        val frame = RawKlineProtocols.Kwp2000Direct.buildFrame(targetAddr, 0xF1, serviceBytes)
         val reply = exchangeBinary(frame, responseTimeoutMs) { raw ->
             extractKlineReply(raw, frame, requestedService = serviceBytes[0].toInt() and 0xFF)
         }

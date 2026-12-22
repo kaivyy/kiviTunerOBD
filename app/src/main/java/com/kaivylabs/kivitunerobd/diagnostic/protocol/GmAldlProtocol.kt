@@ -77,7 +77,10 @@ object GmAldlProtocol {
             val totalLen = payloadLen + 3 // ecmId + lenByte + (mode + data = payloadLen) + checksum
             if (totalLen in 4..remaining.size - i) {
                 val candidate = remaining.copyOfRange(i, i + totalLen)
-                if (verifyChecksum(candidate) && acceptFrame(candidate)) {
+                if (verifyChecksum(candidate) &&
+                    (sentRequest == null || !candidate.contentEquals(sentRequest)) &&
+                    acceptFrame(candidate)
+                ) {
                     return candidate
                 }
             }

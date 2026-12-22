@@ -68,8 +68,11 @@ class LivePollingEngine(
     private val optimizeSingleEcuResponseTimer: Boolean = false
 ) {
     private val usesJobd = vehicleProfile.group == ProtocolGroup.JOBD_JAPAN
-    private val jobdTesterPresent = protocol.isKwp && usesJobd &&
-        (0x00 in jobdLocalPids || "ATSW00" in negotiatedInitCommands)
+    private val usesRawKlineMode21 = vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT &&
+        jobdLocalPids.isNotEmpty()
+    private val jobdTesterPresent = protocol.isKwp &&
+        ((usesJobd && (0x00 in jobdLocalPids || "ATSW00" in negotiatedInitCommands)) ||
+            usesRawKlineMode21)
 
     private val _snapshot = MutableStateFlow(store.snapshot())
     val snapshot: StateFlow<LiveTelemetrySnapshot> = _snapshot.asStateFlow()
@@ -184,7 +187,7 @@ class LivePollingEngine(
                         protocol.family == ProtocolFamily.LEGACY &&
                         (monotonicMs - lastKeepaliveMs) >= LEGACY_KEEPALIVE_INTERVAL_MS
                     ) {
-                        val kaCmd = if (usesJobd && protocol.isKwp) "3E" else "0100"
+                        val kaCmd = if (protocol.isKwp && (usesJobd || usesRawKlineMode21)) "3E" else "0100"
                         when (val kaRes = session.executeRaw(kaCmd, timeoutMs = pollTimeoutMs)) {
                             is ObdOutcome.TransportFailure -> {
                                 onLinkLost(kaRes.reason)
@@ -252,7 +255,8 @@ class LivePollingEngine(
                 if (usesExtendedCycle) {
                     val pollExtended = when {
                         usesJobd -> protocol.isKwp && jobdLocalPids.isNotEmpty() && monotonicMs >= nextJobdProbeMs
-                        vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT -> mode01Candidates.isEmpty()
+                        vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT ->
+                            usesRawKlineMode21 && mode01Candidates.isEmpty()
                         else -> true
                     }
                     if (pollExtended) {

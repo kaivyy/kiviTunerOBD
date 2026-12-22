@@ -731,7 +731,7 @@ class AppContainer(appContext: Context) {
                     activeCustomAdx?.pidDefinitions?.forEach { add(it.pid) }
                 }
                 VehicleProtocolProfile.RAW_KLINE_DIRECT -> {
-                    if (discovered.pollableSensorPids.isEmpty()) {
+                    if (discovered.pollableSensorPids.isEmpty() && initReport.jobdSupportedPids.isEmpty()) {
                         addAll(listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11))
                     }
                 }

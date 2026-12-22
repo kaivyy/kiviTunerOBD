@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.6] - 2026-12-23 (FTDI Raw K-Line Live Data Fix, Full PID Discovery & GM ALDL Echo Protection)
+
+### Fixed
+- **Direct USB K-Line (`RAW_KLINE_DIRECT`) Live Data deadlock & PID discovery (`VehicleProtocolProfile`, `AppContainer`, `LivePollingEngine`)**:
+  - Enabled `supportsMode01Fallback = true` on `RAW_KLINE_DIRECT` so `AppContainer.startDiscoveryAndPolling()` runs `PidDiscoveryService.discoverMode01` across `0100`/`0120`/`0140` (retaining real Honda PGM-FI & ISO-14230 PIDs including `0x0B` MAP, `0x0E` timing, and `0x42` battery voltage without injecting unsupported `0x0D`) and `LivePollingEngine` executes Mode `01` polling instead of skipping both branches after connecting.
+  - Prevented injecting the 5 fallback Mode `01` PIDs in `AppContainer` when `RAW_KLINE_DIRECT` is running in Mode `21` fallback mode (`initReport.jobdSupportedPids` non-empty).
+  - Scoped `pollExtended` on `RAW_KLINE_DIRECT` strictly to `usesRawKlineMode21 && mode01Candidates.isEmpty()`, and enabled `3E` TesterPresent keepalive (including during `PollingScope.PAUSED`) when `RAW_KLINE_DIRECT` runs in Mode `21`.
+- **GM ALDL half-duplex echo false-connect & bridge resilience (`GmAldlProtocol`, `RawSerialProtocolBridge`)**:
+  - Updated `GmAldlProtocol.stripEchoAndExtractFrame` and `RawSerialProtocolBridge.handleAldlCommand` to reject frames identical to `sentRequest` (and enforce `minReplySize = 8` for standard Opel Blazer Mode 1 frames / `5` for custom `.adx`) so half-duplex TX echoes preceded by bus chatter bytes cannot trigger false connects or blank Live Data.
+  - Stored `isoPhysicalAddress` from ISO-14230 `StartCommunication` replies so enhanced KWP services (`21`/`13`/`18`/`14`) target the ECU physical address even after functional `0x33` wakeup, and increased `RawSerialProtocolBridge` incoming channel capacity from `1` to `16` to prevent drops during timeout resync.
+
+### Verified
+- Added 4 end-to-end `LivePollingEngine` FTDI regression tests in `MultiVehicleProtocolTest` (Honda PGM-FI `0100`/`0120`/`0140` + live streaming, ISO-14230 Mode `01` live streaming, functional `0x33` -> physical Mode `21` + `3E` paused keepalive, and GM ALDL chatter+echo rejection + live Mode 1 streaming).
+- Local Gradle verification passed with `37` test suites (`186` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 8`, `versionName = "0.2.6"`).
+
 ## [0.2.5] - 2026-12-16 (DTC Scan Reliability, ATST Diagnostic Restore, KWP/UDS Fallbacks & Adapter Guide)
 
 ### Fixed
