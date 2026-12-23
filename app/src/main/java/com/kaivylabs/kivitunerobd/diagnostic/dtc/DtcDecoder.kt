@@ -104,12 +104,21 @@ object DtcDecoder {
         messages: List<EcuMessage>,
         expectedSid: Int,
         protocolFamily: ProtocolFamily
+    ): Boolean = hasCompleteMultiFrameGroup(messages, expectedSid, protocolFamily)
+
+    internal fun hasCompleteMultiFrameGroup(
+        messages: List<EcuMessage>,
+        expectedSid: Int,
+        protocolFamily: ProtocolFamily
     ): Boolean {
         val matching = messages.filter {
             (it.payload.firstOrNull()?.toInt()?.and(0xFF)) == (expectedSid and 0xFF)
         }
         if (matching.isEmpty()) return false
-        if (matching.size == 1 || matching.any { it.framing != WireFraming.BARE }) {
+        val allowMultiLine = matching.all {
+            it.framing == WireFraming.BARE || it.framing == WireFraming.LEGACY_HEADER
+        }
+        if (matching.size == 1 || !allowMultiLine) {
             return matching.any { hasCompleteCodeList(it, protocolFamily) }
         }
         return matching.groupBy { it.ecuAddress }.values.any { ecuMsgs ->

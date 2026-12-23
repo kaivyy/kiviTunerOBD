@@ -135,17 +135,70 @@ class DiagnosticService(
             if (rawHonda != null) return@withPollingSuspended rawHonda
         }
 
+        val canTryKwpLegacy = supportsKwpServices &&
+            protocolFamily != ProtocolFamily.CAN_11BIT &&
+            protocolFamily != ProtocolFamily.CAN_29BIT
+
         val storedOutcome = queryMessages("03", requestedService = 0x03)
         if (storedOutcome !is ObdOutcome.Success) {
-            if ((vehicleProfile.group == ProtocolGroup.JOBD_JAPAN ||
-                    vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) &&
-                supportsKwpServices &&
-                storedOutcome !is ObdOutcome.TransportFailure &&
-                storedOutcome !is ObdOutcome.VehicleUnreachable &&
-                !(storedOutcome is ObdOutcome.Timeout && !storedOutcome.resynced)
-            ) {
+            val isFatalTransportError = storedOutcome is ObdOutcome.TransportFailure ||
+                storedOutcome is ObdOutcome.VehicleUnreachable ||
+                (storedOutcome is ObdOutcome.Timeout && !storedOutcome.resynced)
+            if (canTryKwpLegacy && !isFatalTransportError) {
                 notes += "Mode 03 unavailable: ${describeOutcomeFailure(storedOutcome)}."
-                return@withPollingSuspended scanJobdLegacyDtcs(now, notes)
+                val legacyRes = scanJobdLegacyDtcs(now, notes)
+                if (legacyRes is ObdOutcome.Success) {
+                    return@withPollingSuspended legacyRes
+                }
+                if (legacyRes is ObdOutcome.TransportFailure ||
+                    legacyRes is ObdOutcome.VehicleUnreachable ||
+                    (legacyRes is ObdOutcome.Timeout && !legacyRes.resynced)
+                ) {
+                    return@withPollingSuspended legacyRes
+                }
+                if (storedOutcome is ObdOutcome.NoData) {
+                    val res07 = queryMessages("07", requestedService = 0x07)
+                    if (res07 is ObdOutcome.TransportFailure ||
+                        res07 is ObdOutcome.VehicleUnreachable ||
+                        (res07 is ObdOutcome.Timeout && !res07.resynced)
+                    ) {
+                        return@withPollingSuspended res07
+                    }
+                    if (res07 is ObdOutcome.Success) {
+                        val pendingOnly = DtcDecoder.decodeModeResponse(res07.value, DtcStatus.PENDING, protocolFamily, now)
+                        if (pendingOnly.isNotEmpty()) {
+                            var milOn: Boolean? = null
+                            var ecuDtcCount: Int? = null
+                            val milOutcome = queryMessages("0101", requestedService = 0x01)
+                            if (milOutcome is ObdOutcome.Success) {
+                                ReadinessDecoder.decode(milOutcome.value, expectedPid = 0x01)?.let { readiness ->
+                                    milOn = readiness.milOn
+                                    ecuDtcCount = readiness.confirmedDtcCount
+                                }
+                            } else if (milOutcome is ObdOutcome.TransportFailure ||
+                                (milOutcome is ObdOutcome.Timeout && !milOutcome.resynced)
+                            ) {
+                                return@withPollingSuspended milOutcome
+                            }
+                            return@withPollingSuspended ObdOutcome.Success(
+                                DtcScanResult(
+                                    stored = emptyList(),
+                                    pending = pendingOnly,
+                                    permanent = emptyList(),
+                                    milOn = milOn,
+                                    ecuReportedDtcCount = ecuDtcCount,
+                                    modeNotes = notes.distinct(),
+                                    scannedAtMs = now
+                                )
+                            )
+                        }
+                    }
+                }
+                if (vehicleProfile.group == ProtocolGroup.JOBD_JAPAN ||
+                    vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT
+                ) {
+                    return@withPollingSuspended legacyRes
+                }
             }
             if (storedOutcome is ObdOutcome.NegativeResponse &&
                 (protocolFamily == ProtocolFamily.CAN_11BIT || protocolFamily == ProtocolFamily.CAN_29BIT)
@@ -225,7 +278,7 @@ class DiagnosticService(
         val milOrCountActive = milOn == true || (ecuDtcCount ?: 0) > 0
         val noObdCodesFound = stored.isEmpty() && pending.isEmpty() && permanent.isEmpty()
         if ((vehicleProfile.group == ProtocolGroup.JOBD_JAPAN && stored.isEmpty()) ||
-            (noObdCodesFound && supportsKwpServices && milOrCountActive)
+            (noObdCodesFound && canTryKwpLegacy && (milOrCountActive || milOn == null))
         ) {
             val jobdFallback = scanJobdLegacyDtcs(now, notes)
             if (jobdFallback is ObdOutcome.Success) {
@@ -300,10 +353,16 @@ class DiagnosticService(
                 (conventional is ObdOutcome.NegativeResponse && conventional.nrc in setOf(0x11, 0x12)) ||
                     (conventional is ObdOutcome.AdapterError && conventional.token == "?")
             if ((vehicleProfile.group == ProtocolGroup.JOBD_JAPAN ||
-                    vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT) &&
+                    vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT ||
+                    protocolFamily == ProtocolFamily.LEGACY) &&
                 supportsKwpServices && explicitlyUnsupported
             ) {
-                queryClearAcknowledgements("14FF00", 0x14)
+                val primaryClear = queryClearAcknowledgements("14FF00", 0x14)
+                if (primaryClear is ObdOutcome.NegativeResponse && primaryClear.nrc == 0x31) {
+                    queryClearAcknowledgements("140000", 0x14)
+                } else {
+                    primaryClear
+                }
             } else {
                 conventional
             }
@@ -328,7 +387,9 @@ class DiagnosticService(
             payload.firstOrNull() == positiveSid && (
                 payload.size == 1 ||
                     (command == "14FF00" && payload.size == 3 &&
-                        (payload[1].toInt() and 0xFF) == 0xFF && payload[2] == 0.toByte())
+                        (payload[1].toInt() and 0xFF) == 0xFF && payload[2] == 0.toByte()) ||
+                    (command == "140000" && payload.size == 3 &&
+                        payload[1] == 0.toByte() && payload[2] == 0.toByte())
                 )
         }.map { it.ecuAddress }.distinct()
         if (matchingEcus.isNotEmpty()) return ObdOutcome.Success(matchingEcus)
@@ -969,27 +1030,30 @@ class DiagnosticService(
     }
 
     private suspend fun scanJobdLegacyDtcs(now: Long, notes: MutableList<String>): ObdOutcome<DtcScanResult> {
-        val legacyModes = listOf("13" to 0x13, "1800FF00" to 0x18, "1802FF00" to 0x18, "1802FFFF" to 0x18)
+        val legacyModes = listOf(
+            "13" to 0x13,
+            "1300" to 0x13,
+            "1800FF00" to 0x18,
+            "1802FF00" to 0x18,
+            "18000000" to 0x18,
+            "18020000" to 0x18,
+            "1802FFFF" to 0x18
+        )
         var confirmed = false
+        var mode13Confirmed = false
+        var mode13Unsupported = false
+        var mode18Unsupported = false
         var lastFailure: ObdOutcome<Nothing>? = null
         val records = mutableListOf<DtcRecord>()
         for ((command, service) in legacyModes) {
+            if (command == "1300" && (mode13Confirmed || mode13Unsupported)) continue
+            if (service == 0x18 && mode18Unsupported) continue
             when (val outcome = queryMessages(command, requestedService = service)) {
                 is ObdOutcome.Success -> {
-                    val valid = outcome.value.filter { msg ->
-                        val data = msg.payload
-                        if (service == 0x13) {
-                            data.isNotEmpty() && (
-                                (data.size - 1) % 2 == 0 ||
-                                    (data.size >= 2 && (data.size - 1) % 2 == 1 &&
-                                        (data[1].toInt() and 0xFF) <= (data.size - 2) / 2)
-                                )
-                        } else {
-                            data.size >= 2 && data.size >= 2 + 3 * (data[1].toInt() and 0xFF)
-                        }
-                    }
+                    val valid = JobdMode21Engine.filterValidJobdDtcMessages(service, outcome.value)
                     if (valid.isNotEmpty()) {
                         confirmed = true
+                        if (service == 0x13) mode13Confirmed = true
                         records += JobdMode21Engine.decodeJobdDtcs(service, valid, now)
                         if (records.isNotEmpty()) break
                     } else {
@@ -999,6 +1063,13 @@ class DiagnosticService(
                 is ObdOutcome.TransportFailure, is ObdOutcome.VehicleUnreachable -> return outcome.asFailure()
                 is ObdOutcome.Timeout -> {
                     if (!outcome.resynced) return outcome
+                    lastFailure = outcome
+                }
+                is ObdOutcome.NegativeResponse -> {
+                    if (outcome.nrc == 0x11) {
+                        if (service == 0x13) mode13Unsupported = true
+                        if (service == 0x18) mode18Unsupported = true
+                    }
                     lastFailure = outcome
                 }
                 else -> lastFailure = outcome.asFailure()
@@ -1235,14 +1306,16 @@ class DiagnosticService(
         val matchingSid = messages.filter { it.payload.firstOrNull() == expectedSid }
         val positive = if (!readsGenericDtcs) {
             matchingSid
-        } else if (matchingSid.size > 1 && matchingSid.all { it.framing == WireFraming.BARE }) {
-            val allIndividuallyComplete = matchingSid.all { DtcDecoder.hasCompleteCodeList(it, protocolFamily) }
-            if (allIndividuallyComplete ||
-                DtcDecoder.hasCompleteBareGroup(matchingSid, expectedSid.toInt() and 0xFF, protocolFamily)
-            ) {
-                matchingSid
-            } else {
-                emptyList()
+        } else if (matchingSid.size > 1 &&
+            matchingSid.all { it.framing == WireFraming.BARE || it.framing == WireFraming.LEGACY_HEADER }
+        ) {
+            val sidInt = expectedSid.toInt() and 0xFF
+            matchingSid.groupBy { it.ecuAddress }.values.flatMap { ecuMsgs ->
+                when {
+                    ecuMsgs.all { DtcDecoder.hasCompleteCodeList(it, protocolFamily) } -> ecuMsgs
+                    ecuMsgs.size > 1 && DtcDecoder.hasCompleteMultiFrameGroup(ecuMsgs, sidInt, protocolFamily) -> ecuMsgs
+                    else -> ecuMsgs.filter { DtcDecoder.hasCompleteCodeList(it, protocolFamily) }
+                }
             }
         } else {
             matchingSid.filter { DtcDecoder.hasCompleteCodeList(it, protocolFamily) }

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.7] - 2026-12-23 (K-Line DTC Fallbacks, Multi-Line/2-Byte KWP Decoding & Suzuki Pin 7 Fast-Skip / 4-Byte Header Upgrade)
+
+### Fixed
+- **Universal K-Line DTC scanning for `OBD2_AUTO`, ISO 9141-2 & JOBD ECUs (`AppContainer`, `DiagnosticService`, `DtcDecoder`, `JobdMode21Engine`, `IsoTpReassembler`)**:
+  - Enabled `supportsKwpServices` in `AppContainer.launchDiagnostic` for `LEGACY`, `UNKNOWN` (ELM327 clones returning `ATDPN = AUTO`), `JOBD_JAPAN`, and `RAW_KLINE_DIRECT` sessions, and forwarded `customInitCommands` into `DiagnosticService`.
+  - Allowed read-only KWP DTC fallbacks (`13`, `1300`, `1800FF00`, `1802FF00`, `18000000`, `18020000`, `1802FFFF`, skipping redundant commands immediately on NRC `0x11`) on `OBD2_AUTO` K-Line sessions when Mode `03` fails (`NO DATA` / `7F 03 11`) or returns empty while `0101` is unavailable (`milOn == null`) or MIL is active, plus Mode `07` pending-only fallback when Mode `03` and KWP `13`/`18` return `NO DATA`.
+  - Enabled `14FF00` (and `140000` strictly on explicit NRC `0x31`) clear fallback on `LEGACY` sessions when Mode `04` is explicitly rejected (`7F 04 11/12` or `?`).
+  - Added per-ECU multi-line validation and decoding for split K-Line `LEGACY_HEADER` Mode `03`/`07`/`0A` (`DtcDecoder.hasCompleteMultiFrameGroup`), split KWP Mode `13` (`53`) & Mode `18` (`58`), and older Denso K-Line 2-byte status-less `58 <count> <hi> <lo>` frames while keeping CAN ISO-TP truncation checks strict.
+  - Lowered clone checksum-omitted KWP2000 payload minimum length in `IsoTpReassembler` from `2` to `1` byte so valid 1-byte replies (`81 F1 13 53`, `80 F1 10 01 44`, `81 F1 11 7E`) decode cleanly.
+- **Suzuki Pin 7 KWP2000 initialization speed, 4-byte header upgrade & 5-baud reachability (`Elm327Initializer`)**:
+  - Issued `ATPC` right before `ATFI` and fast-skipped dead KWP candidates immediately on explicit `BUS INIT: ERROR`, `UNABLE TO CONNECT`, or `FB ERROR` (without breaking `?` or `NO DATA` clone/scripted behavior), capping per-candidate probe timeout to `<= 6,000 ms` so scans reliably reach 5-baud `ATSP4` and `ATSP3` well within the connection timeout.
+  - Added automatic 4-byte KWP2000 length-header upgrade (`ATSH80xxF1` after `ATFI` on `ATSH81xxF1`) when `2101`/`2100` return empty without an NRC, restoring `ATSH81xxF1` on miss.
+  - Expanded Suzuki K-Line fallback candidates with `ATSP5` `ATSH8101F1` and `ATSP4` 5-baud `ATIIA12` (`8112F1`) and `ATIIA10` (`8110F1`).
+
+### Verified
+- Added 6 JVM regression tests in `DiagnosticServiceTest` and `SuzukiAndKlineCompatibilityTest` covering `OBD2_AUTO` K-Line `1300`/`18000000`/Mode `07` fallbacks, multi-line & 2-byte status-less `58`, multi-line `LEGACY_HEADER` Mode `03`, 1-byte checksum-less clone KWP replies, fast-skip on `BUS INIT: ERROR` reaching 5-baud `ATIIA12`, and `ATSH8012F1`/`ATSH8001F1` 4-byte header upgrades.
+- Local Gradle verification passed with `37` test suites (`192` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 9`, `versionName = "0.2.7"`).
+
 ## [0.2.6] - 2026-12-23 (FTDI Raw K-Line Live Data Fix, Full PID Discovery & GM ALDL Echo Protection)
 
 ### Fixed

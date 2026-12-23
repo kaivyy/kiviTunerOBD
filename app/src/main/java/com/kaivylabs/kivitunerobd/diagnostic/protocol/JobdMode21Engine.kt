@@ -81,7 +81,46 @@ object JobdMode21Engine {
     }
 
     /**
-     * Decodes legacy JOBD DTC replies from Mode 13 (`53 ...`) or KWP2000 Mode 18 (`58 <count> ...`).
+     * Filters JOBD Mode 13 (`53 ...`) or KWP2000 Mode 18 (`58 ...`) ECU messages,
+     * preserving complete single-frame, 2-byte status-less Denso, and multi-line K-Line groups.
+     */
+    internal fun filterValidJobdDtcMessages(
+        mode: Int,
+        messages: List<EcuMessage>
+    ): List<EcuMessage> {
+        val expectedSid = (mode + 0x40) and 0xFF
+        val matching = messages.filter { (it.payload.firstOrNull()?.toInt()?.and(0xFF)) == expectedSid }
+        if (matching.isEmpty()) return emptyList()
+
+        val valid = mutableListOf<EcuMessage>()
+        for (ecuMsgs in matching.groupBy { it.ecuAddress }.values) {
+            when (mode and 0xFF) {
+                0x13 -> {
+                    if (ecuMsgs.all { isSingleMode13Complete(it.payload) }) {
+                        valid += ecuMsgs
+                    } else if (ecuMsgs.size > 1 && isMultiLineMode13Complete(ecuMsgs)) {
+                        valid += ecuMsgs
+                    } else {
+                        valid += ecuMsgs.filter { isSingleMode13Complete(it.payload) }
+                    }
+                }
+                0x18 -> {
+                    if (ecuMsgs.all { isSingleMode18Complete(it.payload) }) {
+                        valid += ecuMsgs
+                    } else if (ecuMsgs.size > 1 && isMultiLineMode18Complete(ecuMsgs)) {
+                        valid += ecuMsgs
+                    } else {
+                        valid += ecuMsgs.filter { isSingleMode18Complete(it.payload) }
+                    }
+                }
+            }
+        }
+        return valid
+    }
+
+    /**
+     * Decodes legacy JOBD DTC replies from Mode 13 (`53 ...`) or KWP2000 Mode 18 (`58 <count> ...`),
+     * supporting single-frame, older 2-byte status-less Mode 18, and multi-line K-Line splits.
      */
     fun decodeJobdDtcs(
         mode: Int,
@@ -92,66 +131,176 @@ object JobdMode21Engine {
         val out = mutableListOf<DtcRecord>()
         val seen = hashSetOf<Pair<String, String>>()
 
-        for (msg in messages) {
-            val p = msg.payload
-            if (p.size < 2 || (p[0].toInt() and 0xFF) != expectedSid) continue
+        fun appendRecord(ecuAddress: String, code: String, status: DtcStatus, fallbackPrefix: String) {
+            if (seen.add(ecuAddress to code)) {
+                out += DtcRecord(
+                    code = code,
+                    status = status,
+                    ecuAddress = ecuAddress,
+                    timestampMs = timestampMs,
+                    system = DtcSystem.fromPrefix(code[0]),
+                    isGeneric = DtcCatalog.isGenericCode(code),
+                    subsystem = DtcCatalog.classifySubsystem(code),
+                    description = DtcCatalog.describe(code) ?: "$fallbackPrefix $code"
+                )
+            }
+        }
+
+        val matching = messages.filter { (it.payload.firstOrNull()?.toInt()?.and(0xFF)) == expectedSid }
+        for ((ecuAddress, ecuMsgs) in matching.groupBy { it.ecuAddress }) {
             when (mode and 0xFF) {
                 0x13 -> {
-                    val bodyLen = p.size - 1
-                    val possibleCount = p[1].toInt() and 0xFF
-                    val hasCountByte = bodyLen % 2 == 1 && possibleCount <= (p.size - 2) / 2
-                    if (hasCountByte && possibleCount == 0) continue
-                    var idx = if (hasCountByte) 2 else 1
-                    var remaining = if (hasCountByte) possibleCount else Int.MAX_VALUE
-                    while (idx + 1 < p.size && remaining > 0) {
-                        val hi = p[idx].toInt() and 0xFF
-                        val lo = p[idx + 1].toInt() and 0xFF
-                        idx += 2
-                        remaining--
-                        val code = DtcDecoder.decodeTwoByteDtc(hi, lo) ?: continue
-                        if (seen.add(msg.ecuAddress to code)) {
-                            out += DtcRecord(
-                                code = code,
-                                status = DtcStatus.STORED,
-                                ecuAddress = msg.ecuAddress,
-                                timestampMs = timestampMs,
-                                system = DtcSystem.fromPrefix(code[0]),
-                                isGeneric = DtcCatalog.isGenericCode(code),
-                                subsystem = DtcCatalog.classifySubsystem(code),
-                                description = DtcCatalog.describe(code) ?: "JOBD K-Line fault code $code"
-                            )
+                    if (ecuMsgs.size > 1 && !ecuMsgs.all { isSingleMode13Complete(it.payload) } &&
+                        isMultiLineMode13Complete(ecuMsgs)
+                    ) {
+                        val first = ecuMsgs.first().payload
+                        val declaredCount = first[1].toInt() and 0xFF
+                        val combined = combineMode13MultiLineBytes(ecuMsgs)
+                        var idx = 0
+                        var remaining = declaredCount
+                        while (idx + 1 < combined.size && remaining > 0) {
+                            val hi = combined[idx]
+                            val lo = combined[idx + 1]
+                            idx += 2
+                            remaining--
+                            val code = DtcDecoder.decodeTwoByteDtc(hi, lo) ?: continue
+                            appendRecord(ecuAddress, code, DtcStatus.STORED, "JOBD K-Line fault code")
+                        }
+                    } else {
+                        for (msg in ecuMsgs) {
+                            val p = msg.payload
+                            if (p.size < 2) continue
+                            val bodyLen = p.size - 1
+                            val possibleCount = p[1].toInt() and 0xFF
+                            val hasCountByte = bodyLen % 2 == 1 && possibleCount <= (p.size - 2) / 2
+                            if (hasCountByte && possibleCount == 0) continue
+                            var idx = if (hasCountByte) 2 else 1
+                            var remaining = if (hasCountByte) possibleCount else Int.MAX_VALUE
+                            while (idx + 1 < p.size && remaining > 0) {
+                                val hi = p[idx].toInt() and 0xFF
+                                val lo = p[idx + 1].toInt() and 0xFF
+                                idx += 2
+                                remaining--
+                                val code = DtcDecoder.decodeTwoByteDtc(hi, lo) ?: continue
+                                appendRecord(ecuAddress, code, DtcStatus.STORED, "JOBD K-Line fault code")
+                            }
                         }
                     }
                 }
                 0x18 -> {
-                    val count = p[1].toInt() and 0xFF
-                    var idx = 2
-                    var read = 0
-                    while (idx + 2 < p.size && read < count) {
-                        val hi = p[idx].toInt() and 0xFF
-                        val lo = p[idx + 1].toInt() and 0xFF
-                        val statusByte = p[idx + 2].toInt() and 0xFF
-                        idx += 3
-                        read++
-                        val code = DtcDecoder.decodeTwoByteDtc(hi, lo) ?: continue
-                        val status = if ((statusByte and 0x20) == 0) DtcStatus.STORED else DtcStatus.PENDING
-                        if (seen.add(msg.ecuAddress to code)) {
-                            out += DtcRecord(
-                                code = code,
-                                status = status,
-                                ecuAddress = msg.ecuAddress,
-                                timestampMs = timestampMs,
-                                system = DtcSystem.fromPrefix(code[0]),
-                                isGeneric = DtcCatalog.isGenericCode(code),
-                                subsystem = DtcCatalog.classifySubsystem(code),
-                                description = DtcCatalog.describe(code) ?: "KWP2000 fault code $code"
-                            )
+                    if (ecuMsgs.size > 1 && !ecuMsgs.all { isSingleMode18Complete(it.payload) } &&
+                        isMultiLineMode18Complete(ecuMsgs)
+                    ) {
+                        val first = ecuMsgs.first().payload
+                        val count = first[1].toInt() and 0xFF
+                        val combined = combineMode18MultiLineBytes(ecuMsgs)
+                        decodeMode18Bytes(ecuAddress, count, combined, ::appendRecord)
+                    } else {
+                        for (msg in ecuMsgs) {
+                            val p = msg.payload
+                            if (p.size < 2) continue
+                            val count = p[1].toInt() and 0xFF
+                            if (count == 0) continue
+                            val body = IntArray(p.size - 2) { i -> p[i + 2].toInt() and 0xFF }
+                            decodeMode18Bytes(ecuAddress, count, body, ::appendRecord)
                         }
                     }
                 }
             }
         }
         return out
+    }
+
+    private fun decodeMode18Bytes(
+        ecuAddress: String,
+        count: Int,
+        body: IntArray,
+        appendRecord: (String, String, DtcStatus, String) -> Unit
+    ) {
+        if (count <= 0) return
+        if (body.size >= 3 * count) {
+            var idx = 0
+            var read = 0
+            while (idx + 2 < body.size && read < count) {
+                val hi = body[idx]
+                val lo = body[idx + 1]
+                val statusByte = body[idx + 2]
+                idx += 3
+                read++
+                val code = DtcDecoder.decodeTwoByteDtc(hi, lo) ?: continue
+                val status = if ((statusByte and 0x20) == 0) DtcStatus.STORED else DtcStatus.PENDING
+                appendRecord(ecuAddress, code, status, "KWP2000 fault code")
+            }
+        } else if (body.size == 2 * count) {
+            // Older Toyota/Daihatsu/Denso K-Line ECUs omit the 3rd KWP status byte on Service 0x18.
+            var idx = 0
+            var read = 0
+            while (idx + 1 < body.size && read < count) {
+                val hi = body[idx]
+                val lo = body[idx + 1]
+                idx += 2
+                read++
+                val code = DtcDecoder.decodeTwoByteDtc(hi, lo) ?: continue
+                appendRecord(ecuAddress, code, DtcStatus.STORED, "KWP2000 fault code")
+            }
+        }
+    }
+
+    private fun isSingleMode13Complete(p: ByteArray): Boolean {
+        if (p.isEmpty()) return false
+        val bodyLen = p.size - 1
+        return bodyLen % 2 == 0 ||
+            (p.size >= 2 && bodyLen % 2 == 1 && (p[1].toInt() and 0xFF) <= (p.size - 2) / 2)
+    }
+
+    private fun isMultiLineMode13Complete(ecuMsgs: List<EcuMessage>): Boolean {
+        val first = ecuMsgs.first().payload
+        if (first.size < 2 || (first.size - 1) % 2 != 1) return false
+        val declaredCount = first[1].toInt() and 0xFF
+        val combinedSize = (first.size - 2) + ecuMsgs.drop(1).sumOf { maxOf(0, it.payload.size - 1) }
+        return declaredCount > 0 && combinedSize >= 2 * declaredCount && combinedSize % 2 == 0
+    }
+
+    private fun combineMode13MultiLineBytes(ecuMsgs: List<EcuMessage>): IntArray {
+        val first = ecuMsgs.first().payload
+        val total = (first.size - 2) + ecuMsgs.drop(1).sumOf { maxOf(0, it.payload.size - 1) }
+        val combined = IntArray(total)
+        var pos = 0
+        for (i in 2 until first.size) combined[pos++] = first[i].toInt() and 0xFF
+        for (msg in ecuMsgs.drop(1)) {
+            val p = msg.payload
+            for (i in 1 until p.size) combined[pos++] = p[i].toInt() and 0xFF
+        }
+        return combined
+    }
+
+    private fun isSingleMode18Complete(p: ByteArray): Boolean {
+        if (p.isEmpty()) return false
+        if (p.size == 1) return true
+        val count = p[1].toInt() and 0xFF
+        return count == 0 || p.size >= 2 + 3 * count || p.size == 2 + 2 * count
+    }
+
+    private fun isMultiLineMode18Complete(ecuMsgs: List<EcuMessage>): Boolean {
+        val first = ecuMsgs.first().payload
+        if (first.size < 2) return false
+        val count = first[1].toInt() and 0xFF
+        if (count <= 0) return false
+        val combinedSize = (first.size - 2) + ecuMsgs.drop(1).sumOf { maxOf(0, it.payload.size - 1) }
+        return combinedSize >= 3 * count || combinedSize == 2 * count
+    }
+
+    private fun combineMode18MultiLineBytes(ecuMsgs: List<EcuMessage>): IntArray {
+        val first = ecuMsgs.first().payload
+        val total = (first.size - 2) + ecuMsgs.drop(1).sumOf { maxOf(0, it.payload.size - 1) }
+        val combined = IntArray(total)
+        var pos = 0
+        for (i in 2 until first.size) combined[pos++] = first[i].toInt() and 0xFF
+        for (msg in ecuMsgs.drop(1)) {
+            val p = msg.payload
+            for (i in 1 until p.size) combined[pos++] = p[i].toInt() and 0xFF
+        }
+        return combined
     }
 
     private fun decodeKwpBlock00(

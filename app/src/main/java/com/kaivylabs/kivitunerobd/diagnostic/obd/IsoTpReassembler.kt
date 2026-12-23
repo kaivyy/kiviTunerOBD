@@ -223,10 +223,10 @@ object IsoTpReassembler {
 
                 // 3c. Clone ELM327 that omitted trailing checksum on KWP2000 3- or 4-byte headers.
                 val kwpLen = b0 and 0x3F
-                if (bareBytes.size >= 5 &&
+                if (bareBytes.size >= 4 &&
                     (b0 and 0x80) != 0 &&
                     b1 in 0xF0..0xF9 &&
-                    kwpLen >= 2 &&
+                    kwpLen >= 1 &&
                     bareBytes.size == 3 + kwpLen &&
                     isObdOrKwpResponseSid(bareBytes[3])
                 ) {
@@ -235,10 +235,10 @@ object IsoTpReassembler {
                     completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
                     continue
                 }
-                if (bareBytes.size >= 6 &&
+                if (bareBytes.size >= 5 &&
                     (b0 == 0x80 || b0 == 0xC0) &&
                     b1 in 0xF0..0xF9 &&
-                    bareBytes[3] >= 2 &&
+                    bareBytes[3] >= 1 &&
                     bareBytes.size == 4 + bareBytes[3] &&
                     isObdOrKwpResponseSid(bareBytes[4])
                 ) {

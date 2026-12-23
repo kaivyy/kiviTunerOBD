@@ -307,4 +307,161 @@ class DiagnosticServiceTest {
         assertEquals(listOf("P0123", "P0456", "P0789"), scan.value.stored.map { it.code })
         tBare.close()
     }
+
+    @Test
+    fun `obd2 auto kline falls back to kwp 1300 18000000 and mode 07 when mode 03 is unavailable or empty without 0101`() = runBlocking {
+        // Case A: Mode 03 returns NO DATA, Mode 13 returns NRC 13 (length), Mode 1300 returns P0113.
+        val cmdsA = mutableListOf<String>()
+        val tA = scriptedTransport(cmdsA) { cmd ->
+            when (cmd) {
+                "03" -> "NO DATA"
+                "13" -> kwpHex(0x83, 0xF1, 0x10, 0x7F, 0x13, 0x13)
+                "1300" -> kwpHex(0x84, 0xF1, 0x10, 0x53, 0x01, 0x01, 0x13)
+                else -> "NO DATA"
+            }
+        }
+        tA.open()
+        val resA = DiagnosticService(
+            session = Elm327Session(tA),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.OBD2_AUTO,
+            supportsKwpServices = true
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113"), resA.value.stored.map { it.code })
+        assertTrue("1300" in cmdsA)
+        tA.close()
+
+        // Case B: Mode 03 returns 43 00 and 0101 returns NO DATA (milOn == null); Mode 13 NRC 11 skips 1300; 18000000 decodes P0108.
+        val cmdsB = mutableListOf<String>()
+        val tB = scriptedTransport(cmdsB) { cmd ->
+            when (cmd) {
+                "03" -> kwpHex(0x82, 0xF1, 0x10, 0x43, 0x00)
+                "07", "0A", "0101" -> "NO DATA"
+                "13" -> kwpHex(0x83, 0xF1, 0x10, 0x7F, 0x13, 0x11)
+                "1800FF00" -> kwpHex(0x83, 0xF1, 0x10, 0x7F, 0x18, 0x31)
+                "1802FF00" -> "NO DATA"
+                "18000000" -> kwpHex(0x85, 0xF1, 0x10, 0x58, 0x01, 0x01, 0x08, 0x60)
+                else -> "NO DATA"
+            }
+        }
+        tB.open()
+        val resB = DiagnosticService(
+            session = Elm327Session(tB),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.OBD2_AUTO,
+            supportsKwpServices = true
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0108"), resB.value.pending.map { it.code })
+        assertFalse("NRC 11 on 13 must skip redundant 1300", "1300" in cmdsB)
+        tB.close()
+
+        // Case C: Mode 03 and KWP 13/18 return NO DATA while Mode 07 holds a pending code.
+        val tC = scriptedTransport(mutableListOf()) { cmd ->
+            when (cmd) {
+                "07" -> kwpHex(0x84, 0xF1, 0x10, 0x47, 0x01, 0x01, 0x13)
+                else -> "NO DATA"
+            }
+        }
+        tC.open()
+        val resC = DiagnosticService(
+            session = Elm327Session(tC),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.OBD2_AUTO,
+            supportsKwpServices = true
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113"), resC.value.pending.map { it.code })
+        tC.close()
+    }
+
+    @Test
+    fun `kwp mode 18 decodes multiline split responses and 2-byte statusless responses`() = runBlocking {
+        // Case A: K-Line splits 3 DTCs across two 58 frames from ECU 10.
+        val tMulti = scriptedTransport(mutableListOf()) { cmd ->
+            when (cmd) {
+                "03" -> "NO DATA"
+                "13" -> kwpHex(0x83, 0xF1, 0x10, 0x7F, 0x13, 0x11)
+                "1800FF00" -> listOf(
+                    kwpHex(0x88, 0xF1, 0x10, 0x58, 0x03, 0x01, 0x13, 0x40, 0x01, 0x08, 0x40),
+                    kwpHex(0x84, 0xF1, 0x10, 0x58, 0x03, 0x00, 0x60)
+                ).joinToString("\r\n")
+                else -> "NO DATA"
+            }
+        }
+        tMulti.open()
+        val resMulti = DiagnosticService(
+            session = Elm327Session(tMulti),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE,
+            supportsKwpServices = true
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113", "P0108"), resMulti.value.stored.map { it.code })
+        assertEquals(listOf("P0300"), resMulti.value.pending.map { it.code })
+        tMulti.close()
+
+        // Case B: Older Denso K-Line 2-byte status-less 58 <count> <hi> <lo> response.
+        val tTwoByte = scriptedTransport(mutableListOf()) { cmd ->
+            when (cmd) {
+                "03" -> "NO DATA"
+                "13" -> "NO DATA"
+                "1300" -> "NO DATA"
+                "1800FF00" -> kwpHex(0x86, 0xF1, 0x10, 0x58, 0x02, 0x01, 0x13, 0x01, 0x08)
+                else -> "NO DATA"
+            }
+        }
+        tTwoByte.open()
+        val resTwoByte = DiagnosticService(
+            session = Elm327Session(tTwoByte),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE,
+            supportsKwpServices = true
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113", "P0108"), resTwoByte.value.stored.map { it.code })
+        tTwoByte.close()
+    }
+
+    @Test
+    fun `legacy kline multiline count-prefixed mode 03 and clone 1-byte kwp replies decode cleanly`() = runBlocking {
+        // Case A: Multi-line LEGACY_HEADER Mode 03 with count=3 across 2 frames.
+        val tMulti03 = scriptedTransport(mutableListOf()) { cmd ->
+            when (cmd) {
+                "03" -> listOf(
+                    kwpHex(0x86, 0xF1, 0x10, 0x43, 0x03, 0x01, 0x13, 0x01, 0x08),
+                    kwpHex(0x83, 0xF1, 0x10, 0x43, 0x03, 0x00)
+                ).joinToString("\r\n")
+                else -> "NO DATA"
+            }
+        }
+        tMulti03.open()
+        val res03 = DiagnosticService(
+            session = Elm327Session(tMulti03),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.OBD2_AUTO,
+            supportsKwpServices = true
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113", "P0108", "P0300"), res03.value.stored.map { it.code })
+        tMulti03.close()
+
+        // Case B: Clone ELM327 omits checksum on 1-byte KWP replies (81 F1 13 53 zero DTCs, 80 F1 10 01 44 clear ACK).
+        val tClone = scriptedTransport(mutableListOf()) { cmd ->
+            when (cmd) {
+                "03" -> kwpHex(0x83, 0xF1, 0x13, 0x7F, 0x03, 0x11)
+                "13" -> "81 F1 13 53"
+                "04" -> "80 F1 10 01 44"
+                else -> "NO DATA"
+            }
+        }
+        tClone.open()
+        val cloneService = DiagnosticService(
+            session = Elm327Session(tClone),
+            protocolFamily = ProtocolFamily.LEGACY,
+            clearSettleDelayMs = 0L,
+            vehicleProfile = VehicleProtocolProfile.JOBD_TOYOTA_DAIHATSU_KLINE,
+            supportsKwpServices = true
+        )
+        val cloneScan = cloneService.scanDtcs() as ObdOutcome.Success
+        assertEquals(0, cloneScan.value.totalCount)
+        val cloneClear = cloneService.clearDtcs() as ObdOutcome.Success
+        assertEquals(listOf("10"), cloneClear.value.respondingEcus)
+        tClone.close()
+    }
 }

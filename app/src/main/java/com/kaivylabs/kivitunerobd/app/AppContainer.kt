@@ -1101,12 +1101,18 @@ class AppContainer(appContext: Context) {
         }
         if (!claimed) return
 
+        val supportsKwp = initReport.protocol.isKwp ||
+            initReport.protocol.family == ProtocolFamily.LEGACY ||
+            initReport.protocol.family == ProtocolFamily.UNKNOWN ||
+            initReport.vehicleProfile.group == ProtocolGroup.JOBD_JAPAN ||
+            initReport.vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT
         val service = DiagnosticService(
             session = session,
             protocolFamily = initReport.protocol.family,
             vehicleProfile = initReport.vehicleProfile,
+            customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value),
             negotiatedInitCommands = initReport.negotiatedInitCommands,
-            supportsKwpServices = initReport.protocol.isKwp
+            supportsKwpServices = supportsKwp
         )
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]

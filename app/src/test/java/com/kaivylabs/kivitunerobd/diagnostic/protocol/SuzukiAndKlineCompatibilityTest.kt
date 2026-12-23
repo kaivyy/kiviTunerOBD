@@ -920,6 +920,120 @@ class SuzukiAndKlineCompatibilityTest {
         assertTrue("Resynced K-Line timeout must not drop Bluetooth link, lost: $linkLostReason", linkLostReason == null)
     }
 
+    @Test
+    fun jobd_suzuki_skips_dead_atfi_headers_immediately_on_bus_init_error_and_reaches_5baud_iia12() = runBlocking {
+        val commands = mutableListOf<String>()
+        val wastedOnDeadFastInit = mutableListOf<String>()
+        val transport = ScriptedKlineTransport(commands) { cmd, proto, header ->
+            when {
+                cmd == "ATRV" -> "12.8V"
+                cmd == "ATDPN" -> proto.toString()
+                cmd == "ATDP" -> if (proto == '4') "ISO 14230-4 (KWP 5 baud)" else "ISO 14230-4 (KWP FAST)"
+                cmd == "ATFI" && proto == '5' -> "BUS INIT: ERROR"
+                proto == '5' && header in setOf("8111F1", "8110F1", "8101F1", "8133F1") &&
+                    (cmd == "3E" || cmd.startsWith("21") || cmd == "0100") -> {
+                    wastedOnDeadFastInit += "$header:$cmd"
+                    "BUS INIT: ERROR"
+                }
+                cmd == "2101" && proto == '4' && header == "8112F1" ->
+                    kwpFrame(0x8A, 0xF1, 0x12, listOf(0x61, 0x01, 0x40, 0x7E, 0x0C, 0x80, 0x00, 0x22, 0x20, 0x8D))
+                else -> "NO DATA"
+            }
+        }
+        transport.open()
+
+        val outcome = Elm327Initializer(
+            session = Elm327Session(transport),
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProfile = VehicleProtocolProfile.JOBD_SUZUKI_KLINE
+            )
+        ).initialize("APV Pin 7 5-baud")
+
+        assertTrue("Expected 5-baud ATIIA12 fallback to succeed, got $outcome", outcome is ObdOutcome.Success)
+        val report = (outcome as ObdOutcome.Success).value
+        assertEquals(ObdProtocol.ISO_14230_4_KWP_5BAUD, report.protocol)
+        assertTrue(report.negotiatedInitCommands.contains("ATIIA12"))
+        assertTrue(report.negotiatedInitCommands.contains("ATSH8112F1"))
+        assertTrue("Dead ATFI headers must skip 3E/21xx/0100, wasted=$wastedOnDeadFastInit", wastedOnDeadFastInit.isEmpty())
+        transport.close()
+    }
+
+    @Test
+    fun jobd_suzuki_upgrades_to_4byte_atsh8012f1_header_after_atfi_when_ecu_requires_length_byte() = runBlocking {
+        val commands = mutableListOf<String>()
+        val block00Payload = MutableList(35) { 0 }.apply {
+            this[14] = 126
+            this[20] = 0x0B
+            this[21] = 0xB8
+        }
+        val transport = ScriptedKlineTransport(commands) { cmd, proto, header ->
+            when {
+                cmd == "ATRV" -> "13.2V"
+                cmd == "ATDPN" -> proto.toString()
+                cmd == "ATDP" -> "ISO 14230-4 (KWP FAST)"
+                cmd == "ATFI" && proto == '5' && header == "8112F1" -> "BUS INIT: OK"
+                cmd == "2100" && proto == '5' && header == "8012F1" -> {
+                    val body = listOf(0x61, 0x00) + block00Payload
+                    val frame = listOf(0x80, 0xF1, 0x12, body.size) + body
+                    val cs = frame.sum() and 0xFF
+                    (frame + cs).joinToString(" ") { b -> (b and 0xFF).toString(16).uppercase().padStart(2, '0') }
+                }
+                else -> "NO DATA"
+            }
+        }
+        transport.open()
+
+        val outcome = Elm327Initializer(
+            session = Elm327Session(transport),
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProfile = VehicleProtocolProfile.JOBD_SUZUKI_KLINE
+            )
+        ).initialize("APV 4-byte KWP")
+
+        assertTrue("Expected ATSH8012F1 upgrade to succeed, got $outcome", outcome is ObdOutcome.Success)
+        val report = (outcome as ObdOutcome.Success).value
+        assertTrue(report.negotiatedInitCommands.contains("ATSH8012F1"))
+        assertEquals(listOf(0x00), report.jobdLocalPids)
+        assertTrue(0x0C in report.jobdSupportedPids)
+        val atfiIdx = commands.indexOf("ATFI")
+        assertTrue("ATPC must immediately precede ATFI, saw $commands", atfiIdx > 0 && commands[atfiIdx - 1] == "ATPC")
+        transport.close()
+    }
+
+    @Test
+    fun jobd_suzuki_probes_8101f1_and_upgrades_to_8001f1_ecu_address() = runBlocking {
+        val commands = mutableListOf<String>()
+        val transport = ScriptedKlineTransport(commands) { cmd, proto, header ->
+            when {
+                cmd == "ATRV" -> "13.1V"
+                cmd == "ATDPN" -> proto.toString()
+                cmd == "ATDP" -> "ISO 14230-4 (KWP FAST)"
+                cmd == "ATFI" && proto == '5' && header == "8101F1" -> "BUS INIT: OK"
+                cmd == "ATFI" && proto == '5' -> "BUS INIT: ERROR"
+                cmd == "2101" && proto == '5' && header == "8001F1" ->
+                    kwpFrame(0x8A, 0xF1, 0x01, listOf(0x61, 0x01, 0x40, 0x7E, 0x0C, 0x80, 0x00, 0x22, 0x20, 0x8D))
+                else -> "NO DATA"
+            }
+        }
+        transport.open()
+
+        val outcome = Elm327Initializer(
+            session = Elm327Session(transport),
+            config = ElmInitConfig(
+                postResetDelayMs = 0L,
+                vehicleProfile = VehicleProtocolProfile.JOBD_SUZUKI_KLINE
+            )
+        ).initialize("Suzuki ECU 01")
+
+        assertTrue("Expected ECU 01 probe + 8001F1 upgrade to succeed, got $outcome", outcome is ObdOutcome.Success)
+        val report = (outcome as ObdOutcome.Success).value
+        assertTrue(report.negotiatedInitCommands.contains("ATSH8001F1"))
+        assertEquals(setOf("01"), report.respondingEcus)
+        transport.close()
+    }
+
     private fun isoFrame(bytes: List<Int>): String {
         val cs = bytes.sum() and 0xFF
         return (bytes + cs).joinToString(" ") { b ->
