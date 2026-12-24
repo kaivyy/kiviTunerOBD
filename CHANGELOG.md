@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.8] - 2026-12-24 (Physical-Header K-Line & CAN UDS DTC Fallbacks, ISO 14230-3 Mode 13/17/18 Expansion & Legacy Frame Parsing)
+
+### Fixed
+- **Physical-header K-Line & CAN UDS DTC fallbacks (`AppContainer`, `DiagnosticService`)**:
+  - Passed `protocol` and `respondingEcus` into `DiagnosticService` so header-switching fallbacks know both the active ECU addresses and the default functional header to restore.
+  - Added physical-header K-Line DTC fallback (`ATSH81<ecu>F1` and 4-byte `ATSH80<ecu>F1` from functional `C133F1`/`8133F1`/`686AF1`/default headers, plus 3-byte <-> 4-byte twin retry on physical Suzuki/JOBD headers) with `NonCancellable` `restoreDefaultElmHeader` support for `ATSHC133F1`, `ATSH686AF1`, and `ATSH616AF1`.
+  - Enabled read-only KWP DTC fallback on `OBD2_AUTO` K-Line sessions even when `0101` reports `MIL OFF / 0`.
+  - Added physical ECM CAN UDS `19 02` fallback (`7DF` -> `ATSH7E0` / 29-bit `ATCP18` + `ATSHDAxxF1`) and broader status mask retries (`19020F`, plus `19022F`/`1902FF` when MIL is active) with `NonCancellable` header restore.
+- **ISO 14230-3 Mode `13`/`17`/`18` expansion & legacy frame parsing (`DiagnosticService`, `JobdMode21Engine`, `IsoTpReassembler`)**:
+  - Expanded KWP DTC commands with `13FF00`, `130000`, `13FFFF`, `1801FF00`, `1800FFFF`, `1801FFFF`, and Service `0x17` (`17FF00` -> positive SID `0x57`), keeping fast-skip on NRC `0x11` or once `13` confirms.
+  - Added `IsoTpReassembler` support for checksum-verified length-less 3-byte KWP2000 `80`/`C0` headers, 1-byte no-address KWP replies (`01 53 54`), and clone checksum-omitted ISO 9141-2 / J1850 3-byte frames (`4..10` bytes, while continuing to reject corrupted 11-byte frames).
+
+### Verified
+- Added 4 JVM regression tests across `DiagnosticServiceTest`, `SuzukiAndKlineCompatibilityTest`, and `IsoTpReassemblerTest` covering physical K-Line `ATSH8110F1` (`13FF00`/`17FF00`) and CAN `ATSH7E0` (`19020F`) fallbacks with `MIL OFF`, Suzuki 4-byte `ATSH8012F1` twin retry for Mode `18`, and length-less KWP `80` / 1-byte no-address / checksum-less ISO 9141-2 parsing.
+- Local Gradle verification passed with `37` test suites (`196` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 10`, `versionName = "0.2.8"`).
+
 ## [0.2.7] - 2026-12-23 (K-Line DTC Fallbacks, Multi-Line/2-Byte KWP Decoding & Suzuki Pin 7 Fast-Skip / 4-Byte Header Upgrade)
 
 ### Fixed

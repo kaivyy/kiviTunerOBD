@@ -189,10 +189,17 @@ object IsoTpReassembler {
                     val ecu = bareBytes[2].toHex2()
                     val addressedKwp = b1 in 0xF0..0xF9 && (b0 and 0x80) != 0
                     val inlineLength = b0 and 0x3F
-                    val payloadStart = if (addressedKwp && inlineLength == 0) 4 else 3
+                    var payloadStart = if (addressedKwp && inlineLength == 0) 4 else 3
                     if (addressedKwp) {
                         val declared = if (inlineLength == 0) bareBytes[3] else inlineLength
-                        if (declared == 0 || payloadStart + declared + 1 != bareBytes.size) continue
+                        if (declared == 0 || payloadStart + declared + 1 != bareBytes.size) {
+                            // ISO 14230-2 allows format 0x80/0xC0 without a separate length byte (KB1 bit 0 = 1).
+                            if (inlineLength == 0 && isObdOrKwpResponseSid(bareBytes[3])) {
+                                payloadStart = 3
+                            } else {
+                                continue
+                            }
+                        }
                     }
                     val payload = bareBytes.subList(payloadStart, bareBytes.size - 1).toByteArrayFromInts()
                     completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
@@ -200,7 +207,7 @@ object IsoTpReassembler {
                 }
 
                 // 3b. Checksum-verified KWP2000 1-byte and 2-byte no-address headers.
-                if (b0 in 0x02..0x3F &&
+                if (b0 in 0x01..0x3F &&
                     bareBytes.size == b0 + 2 &&
                     isValidLegacyChecksum(bareBytes) &&
                     isObdOrKwpResponseSid(bareBytes[1])
@@ -244,6 +251,17 @@ object IsoTpReassembler {
                 ) {
                     val ecu = bareBytes[2].toHex2()
                     val payload = bareBytes.subList(4, 4 + bareBytes[3]).toByteArrayFromInts()
+                    completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
+                    continue
+                }
+                // Clone ELM327 that omitted trailing checksum on ISO 9141-2 / J1850 3-byte headers (max 7 data bytes).
+                if (bareBytes.size in 4..10 &&
+                    (b0 == 0x48 || b0 == 0x41) &&
+                    b1 == 0x6B &&
+                    isObdOrKwpResponseSid(bareBytes[3])
+                ) {
+                    val ecu = bareBytes[2].toHex2()
+                    val payload = bareBytes.subList(3, bareBytes.size).toByteArrayFromInts()
                     completed += EcuMessage(ecuAddress = ecu, payload = payload, framing = WireFraming.LEGACY_HEADER)
                     continue
                 }
@@ -398,6 +416,7 @@ object IsoTpReassembler {
         byte in 0x41..0x4A ||
             byte == 0x53 ||
             byte == 0x54 ||
+            byte == 0x57 ||
             byte == 0x58 ||
             byte == 0x61 ||
             byte == 0x62 ||

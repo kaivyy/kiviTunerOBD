@@ -7,7 +7,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-API%2024%2B%20(Target%2035)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin 2.2.21](https://img.shields.io/badge/Kotlin-2.2.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202026.06.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![Version 0.2.7](https://img.shields.io/badge/Release-v0.2.7-9560F5?style=flat-square)](CHANGELOG.md)
+[![Version 0.2.8](https://img.shields.io/badge/Release-v0.2.8-9560F5?style=flat-square)](CHANGELOG.md)
 [![Android CI](https://img.shields.io/badge/GitHub%20Actions-CI%20%26%20Release-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/android_release.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 
@@ -52,7 +52,7 @@
   - **Connection Diagnostics & Simulator**: Inspects adapter firmware, OBD Pin-16 voltage, responding ECUs, ATQQ clone behavior, AT command traces, plus 10 virtual profiles (`CAN 11-bit Live Drive`, `CAN 29-bit`, `Legacy ISO 9141-2`, `Low Pin-16 Voltage`, `Fake-OK Clone`, `JOBD K-Line`, `UDS / EV BMS`, `Opel Blazer GM ALDL 8192`, `Heavy-Duty J1939 Diesel`, `Motorcycle Euro 5 / K-Line`).
   - **Complete Generic OBD-II + Read-Only CAN TCM Diagnostics (Modes 01 to 0A)**
     - Multi-ECU ISO-TP frame reassembly (`CAN 11-bit`, `CAN 29-bit`, `ISO 9141-2`, `KWP2000`, `J1850 PWM/VPW`).
-    - Mode `03` / `07` / `0A` Trouble Code scanning (count-prefixed & multi-line K-Line KWP2000, count-less/PCI-stripped/1-byte clone decoding, `0101` MIL-ON & K-Line `OBD2_AUTO` fallbacks to UDS `19 02` and KWP `13`/`1300`/`1800FF00`/`1802FF00`/`18000000`/`18020000`/`1802FFFF` including 2-byte status-less & multi-line `58`, automatic baseline `ATST` restore during diagnostics) & confirmed Mode `04` / KWP `14` clearing.
+    - Mode `03` / `07` / `0A` Trouble Code scanning (count-prefixed & multi-line K-Line KWP2000, length-less KWP `80` / 1-byte no-address / checksum-less ISO 9141-2 & PCI-stripped/1-byte clone decoding, physical ECM CAN `7E0` UDS `19 02` & physical K-Line `ATSH81xxF1`/`ATSH80xxF1` fallbacks including `MIL OFF`, ISO 14230-3 `13`/`1300`/`13FF00`/`130000`/`13FFFF`, `17FF00`, and `18` status/group variants with 2-byte status-less & multi-line `57`/`58`, `NonCancellable` header & baseline `ATST` restore) & confirmed Mode `04` / KWP `14` clearing.
     - Read-only **Direct CAN TCM Scan** (`7E1 -> 7E9`, `18DA18F1 -> 18DAF118`, Mode `03`/`07`/`0A` + Default-Session UDS `19 02` with NRC `0x31` fallback, strict non-TCM filter, and `NonCancellable` ECM header restoration).
     - Mode `02` Freeze Frame snapshot, Mode `01` (`0101` / `0141`) Spark & Compression Readiness, Mode `06` On-Board Monitors, Mode `05` Legacy O2 Tests, and Mode `09` VIN / Calibration ID / CVN / ECU Name / IPT counters.
 - **Multi-Vehicle Protocols & Custom Definitions**
@@ -112,7 +112,7 @@ Or run Gradle targets directly:
 This repository includes preconfigured GitHub Actions workflows so compact R8-shrunk APKs are built automatically with no credentials stored in Git:
 
 - **CI Workflow** ([`.github/workflows/android_ci.yml`](.github/workflows/android_ci.yml)): Runs source hygiene, secret/path leak checks, JVM unit tests, Android Lint, and builds debug + release APKs on every push/PR to `main`.
-- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.2.7`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
+- **Release Workflow** ([`.github/workflows/android_release.yml`](.github/workflows/android_release.yml)): Triggers automatically on version tags (`v*`, e.g. `v0.2.8`) or manual `workflow_dispatch`. Produces a compact R8-minified APK (`isMinifyEnabled = true`, `isShrinkResources = true`, filtered locales `en`/`id`/`in`), an AAB bundle, and `SHA256SUMS.txt`, attaching them to GitHub Releases.
 
 ### Setting Up Release Signing Safely (Optional but Recommended)
 

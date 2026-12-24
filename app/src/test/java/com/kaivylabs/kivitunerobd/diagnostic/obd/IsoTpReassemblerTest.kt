@@ -335,5 +335,54 @@ class IsoTpReassemblerTest {
         )
     }
 
+    @Test
+    fun parses_lengthless_kwp_80_header_1byte_no_address_and_checksumless_iso9141_while_rejecting_corrupted_11byte_frame() {
+        fun withChecksum(bytes: List<Int>): String =
+            (bytes + (bytes.sum() and 0xFF)).joinToString(" ") { it.hex2() }
+
+        // ISO 14230-2 length-less 3-byte 0x80 header (KB1 bit 0 = 1): 80 F1 10 | 43 01 13 00 00 00 00 | CS
+        val lengthlessKwp = IsoTpReassembler.parseAndReassemble(
+            listOf(withChecksum(listOf(0x80, 0xF1, 0x10, 0x43, 0x01, 0x13, 0x00, 0x00, 0x00, 0x00))),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, lengthlessKwp.size)
+        assertEquals(WireFraming.LEGACY_HEADER, lengthlessKwp[0].framing)
+        assertEquals("10", lengthlessKwp[0].ecuAddress)
+        assertEquals(
+            listOf("P0113"),
+            DtcDecoder.decodeModeResponse(lengthlessKwp, DtcStatus.STORED, ProtocolFamily.LEGACY, 1L).map { it.code }
+        )
+
+        // 1-byte no-address KWP2000 empty Mode 13 reply: 01 53 54
+        val oneByteNoAddr = IsoTpReassembler.parseAndReassemble(
+            listOf("01 53 54"),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, oneByteNoAddr.size)
+        assertEquals(WireFraming.LEGACY_HEADER, oneByteNoAddr[0].framing)
+        assertEquals(listOf(0x53), oneByteNoAddr[0].payload.map { it.toInt() and 0xFF })
+
+        // Clone ELM327 omitting trailing checksum on ISO 9141-2 Mode 03 reply (10 bytes total)
+        val checksumlessIso = IsoTpReassembler.parseAndReassemble(
+            listOf("48 6B 10 43 01 13 00 00 00 00"),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(1, checksumlessIso.size)
+        assertEquals(WireFraming.LEGACY_HEADER, checksumlessIso[0].framing)
+        assertEquals("10", checksumlessIso[0].ecuAddress)
+        assertEquals(
+            listOf("P0113"),
+            DtcDecoder.decodeModeResponse(checksumlessIso, DtcStatus.STORED, ProtocolFamily.LEGACY, 1L).map { it.code }
+        )
+
+        // Corrupted 11-byte ISO 9141-2 frame with wrong trailing checksum must NOT parse as LEGACY_HEADER
+        val corrupted11Byte = IsoTpReassembler.parseAndReassemble(
+            listOf("48 6B 10 43 01 13 00 00 00 00 FF"),
+            ProtocolFamily.LEGACY
+        )
+        assertEquals(WireFraming.BARE, corrupted11Byte.single().framing)
+        assertEquals(0x48, corrupted11Byte.single().payload[0].toInt() and 0xFF)
+    }
+
     private fun Int.hex2(): String = (this and 0xFF).toString(16).uppercase().padStart(2, '0')
 }

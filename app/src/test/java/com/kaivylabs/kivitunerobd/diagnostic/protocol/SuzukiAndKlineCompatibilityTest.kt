@@ -1034,6 +1034,34 @@ class SuzukiAndKlineCompatibilityTest {
         transport.close()
     }
 
+    @Test
+    fun jobd_suzuki_retries_4byte_atsh8012f1_twin_for_kwp_mode_18_dtcs_and_restores_8112f1() = runBlocking {
+        val commands = mutableListOf<String>()
+        val transport = ScriptedKlineTransport(commands) { cmd, _, header ->
+            when {
+                cmd == "1800FFFF" && header == "8012F1" ->
+                    kwpFrame(0x85, 0xF1, 0x12, listOf(0x58, 0x01, 0x01, 0x13, 0x40))
+                else -> "NO DATA"
+            }
+        }
+        transport.open()
+
+        val service = DiagnosticService(
+            session = Elm327Session(transport),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.JOBD_SUZUKI_KLINE,
+            negotiatedInitCommands = listOf("ATSH8112F1", "ATSW00", "ATST62"),
+            supportsKwpServices = true,
+            protocol = ObdProtocol.ISO_14230_4_KWP_FAST,
+            respondingEcus = setOf("12")
+        )
+        val scan = service.scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113"), scan.value.stored.map { it.code })
+        assertTrue("Expected 4-byte ATSH8012F1 twin retry, saw $commands", "ATSH8012F1" in commands)
+        assertEquals("ATSH8112F1", commands.last())
+        transport.close()
+    }
+
     private fun isoFrame(bytes: List<Int>): String {
         val cs = bytes.sum() and 0xFF
         return (bytes + cs).joinToString(" ") { b ->

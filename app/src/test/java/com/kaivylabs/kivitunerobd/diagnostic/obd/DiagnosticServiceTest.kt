@@ -464,4 +464,101 @@ class DiagnosticServiceTest {
         assertEquals(listOf("10"), cloneClear.value.respondingEcus)
         tClone.close()
     }
+
+    @Test
+    fun `obd2 auto kline switches to physical ATSH8110F1 for 13FF00 and 17FF00 even when 0101 says mil off and restores header`() = runBlocking {
+        // Case A: KWP2000 OBD2_AUTO where 03 returns 43 00, 0101 says MIL OFF, and ECU only answers 13FF00 on physical 8110F1.
+        val cmdsA = mutableListOf<String>()
+        var headerA = "C133F1"
+        val tA = scriptedTransport(cmdsA) { cmd ->
+            val upper = cmd.uppercase().replace(" ", "")
+            when {
+                upper.startsWith("ATSH") -> {
+                    headerA = upper.removePrefix("ATSH")
+                    "OK"
+                }
+                upper == "03" -> kwpHex(0x82, 0xF1, 0x10, 0x43, 0x00)
+                upper == "0101" -> kwpHex(0x86, 0xF1, 0x10, 0x41, 0x01, 0x00, 0x07, 0x65, 0x00)
+                upper == "13FF00" && headerA == "8110F1" -> kwpHex(0x84, 0xF1, 0x10, 0x53, 0x01, 0x01, 0x13)
+                else -> "NO DATA"
+            }
+        }
+        tA.open()
+        val resA = DiagnosticService(
+            session = Elm327Session(tA),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.OBD2_AUTO,
+            supportsKwpServices = true,
+            protocol = ObdProtocol.ISO_14230_4_KWP_FAST,
+            respondingEcus = setOf("10")
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113"), resA.value.stored.map { it.code })
+        assertTrue("Expected physical ATSH8110F1 probe, saw $cmdsA", "ATSH8110F1" in cmdsA)
+        assertEquals("ATSHC133F1", cmdsA.last())
+        assertEquals("C133F1", headerA)
+        tA.close()
+
+        // Case B: ISO 9141-2 where functional 03 returns NO DATA and physical 8110F1 answers KWP 17FF00 (57).
+        val cmdsB = mutableListOf<String>()
+        var headerB = "686AF1"
+        val tB = scriptedTransport(cmdsB) { cmd ->
+            val upper = cmd.uppercase().replace(" ", "")
+            when {
+                upper.startsWith("ATSH") -> {
+                    headerB = upper.removePrefix("ATSH")
+                    "OK"
+                }
+                upper == "17FF00" && headerB == "8110F1" -> kwpHex(0x85, 0xF1, 0x10, 0x57, 0x01, 0x01, 0x08, 0x40)
+                else -> "NO DATA"
+            }
+        }
+        tB.open()
+        val resB = DiagnosticService(
+            session = Elm327Session(tB),
+            protocolFamily = ProtocolFamily.LEGACY,
+            vehicleProfile = VehicleProtocolProfile.OBD2_AUTO,
+            supportsKwpServices = true,
+            protocol = ObdProtocol.ISO_9141_2,
+            respondingEcus = setOf("10")
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0108"), resB.value.stored.map { it.code })
+        assertEquals("ATSH686AF1", cmdsB.last())
+        assertEquals("686AF1", headerB)
+        tB.close()
+    }
+
+    @Test
+    fun `obd2 auto can switches from 7DF to physical ATSH7E0 for UDS 19020F even when 0101 says mil off and restores 7DF`() = runBlocking {
+        val cmds = mutableListOf<String>()
+        var activeHeader = "7DF"
+        val tCan = scriptedTransport(cmds) { cmd ->
+            val upper = cmd.uppercase().replace(" ", "")
+            when {
+                upper.startsWith("ATSH") -> {
+                    activeHeader = upper.removePrefix("ATSH")
+                    "OK"
+                }
+                upper == "03" -> "7E8 02 43 00"
+                upper == "07" -> "7E8 02 47 00"
+                upper == "0A" -> "7E8 02 4A 00"
+                upper == "0101" -> "7E8 06 41 01 00 07 65 00"
+                upper == "19020D" && activeHeader == "7E0" -> "7E8 03 59 02 FF"
+                upper == "19020F" && activeHeader == "7E0" -> "7E8 07 59 02 FF 01 13 00 03"
+                else -> "NO DATA"
+            }
+        }
+        tCan.open()
+        val res = DiagnosticService(
+            session = Elm327Session(tCan),
+            protocolFamily = ProtocolFamily.CAN_11BIT,
+            vehicleProfile = VehicleProtocolProfile.OBD2_AUTO,
+            protocol = ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
+            respondingEcus = setOf("7E8")
+        ).scanDtcs() as ObdOutcome.Success
+        assertEquals(listOf("P0113"), res.value.stored.map { it.code })
+        assertTrue("Expected physical ATSH7E0 probe, saw $cmds", "ATSH7E0" in cmds)
+        assertEquals("ATSH7DF", cmds.last())
+        assertEquals("7DF", activeHeader)
+        tCan.close()
+    }
 }

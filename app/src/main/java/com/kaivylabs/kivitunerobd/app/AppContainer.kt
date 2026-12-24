@@ -1112,7 +1112,9 @@ class AppContainer(appContext: Context) {
             vehicleProfile = initReport.vehicleProfile,
             customInitCommands = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value),
             negotiatedInitCommands = initReport.negotiatedInitCommands,
-            supportsKwpServices = supportsKwp
+            supportsKwpServices = supportsKwp,
+            protocol = initReport.protocol,
+            respondingEcus = initReport.respondingEcus
         )
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]

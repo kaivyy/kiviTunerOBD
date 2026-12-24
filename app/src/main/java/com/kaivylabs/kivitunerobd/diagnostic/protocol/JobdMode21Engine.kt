@@ -104,7 +104,7 @@ object JobdMode21Engine {
                         valid += ecuMsgs.filter { isSingleMode13Complete(it.payload) }
                     }
                 }
-                0x18 -> {
+                0x17, 0x18 -> {
                     if (ecuMsgs.all { isSingleMode18Complete(it.payload) }) {
                         valid += ecuMsgs
                     } else if (ecuMsgs.size > 1 && isMultiLineMode18Complete(ecuMsgs)) {
@@ -187,7 +187,7 @@ object JobdMode21Engine {
                         }
                     }
                 }
-                0x18 -> {
+                0x17, 0x18 -> {
                     if (ecuMsgs.size > 1 && !ecuMsgs.all { isSingleMode18Complete(it.payload) } &&
                         isMultiLineMode18Complete(ecuMsgs)
                     ) {
