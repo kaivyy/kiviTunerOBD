@@ -118,4 +118,23 @@ class ConnectionCoordinatorTest {
         collectorJob.cancel()
         coordinator.disconnect()
     }
+
+    @Test
+    fun reconnect_if_allowed_halts_rapid_reconnect_storm_and_surfaces_error() = runBlocking {
+        val coordinator = ConnectionCoordinator(
+            transportFactory = { SimulatedElmTransport(SimulatorProfile.CAN11_DUAL_ECU) },
+            postResetDelayMs = 0L
+        )
+        assertTrue(coordinator.connect(ConnectionTarget.Simulator(SimulatorProfile.CAN11_DUAL_ECU)) is ObdOutcome.Success)
+
+        repeat(3) { attempt ->
+            val res = coordinator.reconnectIfAllowed(maxAttempts = 1, baseDelayMs = 0L)
+            assertTrue("Expected rapid reconnect #${attempt + 1} to succeed", res is ObdOutcome.Success)
+        }
+
+        val blocked = coordinator.reconnectIfAllowed(maxAttempts = 1, baseDelayMs = 0L)
+        assertTrue("Expected 4th immediate reconnect to halt storm", blocked is ObdOutcome.TransportFailure)
+        assertTrue(coordinator.connectionState.value is ConnectionState.Error)
+        coordinator.disconnect()
+    }
 }

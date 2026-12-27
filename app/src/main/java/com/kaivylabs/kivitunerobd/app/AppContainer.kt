@@ -657,8 +657,12 @@ class AppContainer(appContext: Context) {
             connectionCoordinator.connectionState.collectLatest { state ->
                 when (state) {
                     is ConnectionState.SessionReady -> startDiscoveryAndPolling()
-                    ConnectionState.Disconnected, is ConnectionState.Error -> stopPollingAndReset()
-                    else -> Unit
+                    ConnectionState.Disconnected,
+                    is ConnectionState.Error,
+                    is ConnectionState.Connecting -> stopPollingAndReset()
+                    is ConnectionState.AdapterConnected,
+                    is ConnectionState.AdapterInitialized,
+                    is ConnectionState.VehicleBusDetected -> Unit
                 }
             }
         }
@@ -688,6 +692,12 @@ class AppContainer(appContext: Context) {
             } else {
                 com.kaivylabs.kivitunerobd.diagnostic.obd.DiscoveredPidSet(emptySet(), emptyMap())
             }
+        }
+        if (discovered.linkLostReason != null) {
+            appScope.launch {
+                connectionCoordinator.reconnectIfAllowed(expectedSession = session)
+            }
+            return
         }
         val pollablePids = linkedSetOf<Int>().apply {
             addAll(discovered.pollableSensorPids)
@@ -739,6 +749,21 @@ class AppContainer(appContext: Context) {
             }
             activeCustomObdb?.pidDefinitions?.forEach { add(it.pid) }
         }
+        if (activeProf.supportsMode01Fallback && initReport.jobdLocalPids.isEmpty() && pollablePids.isEmpty()) {
+            val core = withContext(Dispatchers.IO) {
+                PidDiscoveryService.probeCorePids(
+                    session = session,
+                    protocolFamily = initReport.protocol.family
+                )
+            }
+            if (core.linkLostReason != null) {
+                appScope.launch {
+                    connectionCoordinator.reconnectIfAllowed(expectedSession = session)
+                }
+                return
+            }
+            pollablePids.addAll(core.pollableSensorPids)
+        }
         telemetryStore.startSession(pollablePids)
         initReport.batteryVoltage?.let { volts ->
             telemetryStore.recordAdapterVoltage(volts, System.currentTimeMillis())
@@ -773,7 +798,7 @@ class AppContainer(appContext: Context) {
             initReport.protocol.family == ProtocolFamily.UNKNOWN ||
             activeProf == VehicleProtocolProfile.GM_ALDL_OPEL_BLAZER ||
             activeProf == VehicleProtocolProfile.RAW_KLINE_DIRECT
-        val enginePollTimeoutMs = if (isSlowLegacyProtocol) 3_500L else 1_500L
+        val enginePollTimeoutMs = if (isSlowLegacyProtocol) 3_500L else 2_500L
         val engine = LivePollingEngine(
             session = session,
             protocol = initReport.protocol,

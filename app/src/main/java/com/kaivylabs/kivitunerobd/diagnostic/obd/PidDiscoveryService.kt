@@ -4,10 +4,12 @@ import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmResponseNormalizer
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 
 data class DiscoveredPidSet(
     val supportedPids: Set<Int>,
-    val perEcu: Map<String, Set<Int>>
+    val perEcu: Map<String, Set<Int>>,
+    val linkLostReason: String? = null
 ) {
     /** Pollable sensor PIDs excluding SAE J1979 bitmap indicator PIDs (`00, 20, ..., C0`). */
     val pollableSensorPids: Set<Int>
@@ -25,6 +27,7 @@ data class DiscoveredPidSet(
 object PidDiscoveryService {
 
     private val blockBases = listOf(0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0)
+    private val coreProbePids = listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11, 0x42)
 
     suspend fun discoverMode01(
         session: Elm327Session,
@@ -48,9 +51,22 @@ object PidDiscoveryService {
 
             val pidHex = base.toString(16).uppercase().padStart(2, '0')
             val command = "01$pidHex"
-            val outcome = session.executeRaw(command, timeoutMs = timeoutMs)
-            val raw = when (outcome) {
+            val raw = when (val outcome = session.executeRaw(command, timeoutMs = timeoutMs)) {
                 is ObdOutcome.Success -> outcome.value
+                is ObdOutcome.TransportFailure -> return DiscoveredPidSet(
+                    supportedPids = merged,
+                    perEcu = perEcu,
+                    linkLostReason = outcome.reason
+                )
+                is ObdOutcome.Timeout -> if (!outcome.resynced) {
+                    return DiscoveredPidSet(
+                        supportedPids = merged,
+                        perEcu = perEcu,
+                        linkLostReason = "Adapter stopped responding during PID discovery ($command)."
+                    )
+                } else {
+                    break
+                }
                 else -> break
             }
 
@@ -76,6 +92,51 @@ object PidDiscoveryService {
             }
         }
 
+        return DiscoveredPidSet(
+            supportedPids = merged,
+            perEcu = perEcu
+        )
+    }
+
+    /** Probes standard Mode 01 sensor PIDs individually when bitmap discovery yielded zero pollable sensors. */
+    suspend fun probeCorePids(
+        session: Elm327Session,
+        protocolFamily: ProtocolFamily,
+        timeoutMs: Long = 3_000L
+    ): DiscoveredPidSet {
+        val merged = linkedSetOf<Int>()
+        val perEcu = linkedMapOf<String, MutableSet<Int>>()
+        for (pid in coreProbePids) {
+            val command = "01" + pid.toString(16).uppercase().padStart(2, '0')
+            val raw = when (val outcome = session.executeRaw(command, timeoutMs = timeoutMs)) {
+                is ObdOutcome.Success -> outcome.value
+                is ObdOutcome.TransportFailure -> return DiscoveredPidSet(
+                    supportedPids = merged,
+                    perEcu = perEcu,
+                    linkLostReason = outcome.reason
+                )
+                is ObdOutcome.Timeout -> if (!outcome.resynced) {
+                    return DiscoveredPidSet(
+                        supportedPids = merged,
+                        perEcu = perEcu,
+                        linkLostReason = "Adapter stopped responding while probing core PIDs ($command)."
+                    )
+                } else {
+                    continue
+                }
+                else -> continue
+            }
+            val lines = ElmResponseNormalizer.normalizeLines(raw, command)
+            if (ElmResponseNormalizer.classifyAdapterError(lines, raw) != null) continue
+            val messages = IsoTpReassembler.parseCompleteMessages(lines, protocolFamily)
+            val decoded = PidCatalog.decodeMode01(pid, messages, 0L)
+            if (decoded.isNotEmpty()) {
+                merged += pid
+                decoded.forEach { reading ->
+                    perEcu.getOrPut(reading.ecuAddress) { linkedSetOf() } += pid
+                }
+            }
+        }
         return DiscoveredPidSet(
             supportedPids = merged,
             perEcu = perEcu

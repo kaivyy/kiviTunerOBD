@@ -53,10 +53,22 @@ object IsoTpReassembler {
         var sequenceError: Boolean = false
     )
 
+    private data class PartialIndexed(
+        val ecuAddress: String,
+        var expectedLength: Int? = null,
+        var nextExpectedSeq: Int = 0,
+        val bytes: MutableList<Int> = mutableListOf(),
+        val framing: WireFraming,
+        var sequenceError: Boolean = false
+    )
+
     private val hex3Regex = Regex("^[0-9A-Fa-f]{3}$")
+    private val paddedCan11Regex = Regex("^0[0-7][0-9A-Fa-f]{2}$")
     private val hex8Regex = Regex("^[0-9A-Fa-f]{8}$")
     private val hex2Regex = Regex("^[0-9A-Fa-f]{2}$")
     private val indexedPrefixRegex = Regex("^([0-9A-Fa-f]):(.*)$")
+    private val headedIndexedRegex = Regex("^([0-9A-Fa-f]{3}|0[0-7][0-9A-Fa-f]{2}|[0-9A-Fa-f]{8})\\s+([0-9A-Fa-f]):(.*)$")
+    private val headedLengthRegex = Regex("^([0-9A-Fa-f]{3}|0[0-7][0-9A-Fa-f]{2}|[0-9A-Fa-f]{8})\\s+([0-9A-Fa-f]{3})$")
     private val evenHexRegex = Regex("^[0-9A-Fa-f]+$")
 
     fun parseAndReassemble(
@@ -65,6 +77,7 @@ object IsoTpReassembler {
     ): List<EcuMessage> {
         val completed = mutableListOf<EcuMessage>()
         val pending = linkedMapOf<String, PartialIsoTp>()
+        val headedIndexedPending = linkedMapOf<String, PartialIndexed>()
         var headerlessPendingLen: Int? = null
         val headerlessBuffer = mutableListOf<Int>()
         var headerlessNextSeq = 0
@@ -108,18 +121,45 @@ object IsoTpReassembler {
                 continue
             }
 
+            // Check headed CAN colon-indexed multi-frame and preceding total length lines (e.g. `7E8 00A`, `7E8 0: ...`).
+            if (protocolFamily != ProtocolFamily.LEGACY) {
+                val headedLenMatch = headedLengthRegex.matchEntire(trimmed)
+                if (headedLenMatch != null) {
+                    val (ecu, framing) = normalizeCanHeader(headedLenMatch.groupValues[1])
+                    val entry = headedIndexedPending.getOrPut(ecu) { PartialIndexed(ecuAddress = ecu, framing = framing) }
+                    entry.expectedLength = headedLenMatch.groupValues[2].toInt(16)
+                    continue
+                }
+                val headedIdxMatch = headedIndexedRegex.matchEntire(trimmed)
+                if (headedIdxMatch != null) {
+                    val (ecu, framing) = normalizeCanHeader(headedIdxMatch.groupValues[1])
+                    val frameIdx = headedIdxMatch.groupValues[2].toInt(16)
+                    val body = headedIdxMatch.groupValues[3].trim()
+                    val frameBytes = parseFlexibleHexBytes(body) ?: continue
+                    val entry = headedIndexedPending.getOrPut(ecu) { PartialIndexed(ecuAddress = ecu, framing = framing) }
+                    if (entry.bytes.isEmpty() && frameIdx != 0 && frameIdx != 1) {
+                        entry.sequenceError = true
+                    } else if (entry.bytes.isNotEmpty() && frameIdx != (entry.nextExpectedSeq and 0x0F)) {
+                        entry.sequenceError = true
+                    }
+                    entry.bytes.addAll(frameBytes)
+                    entry.nextExpectedSeq = (frameIdx + 1) and 0x0F
+                    continue
+                }
+            }
+
             val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
             if (tokens.isEmpty()) continue
 
-            // 1. CAN 11-bit with space-separated 3-char header (e.g. `7E8 04 41 0C 0B B8`).
+            // 1. CAN 11-bit with space-separated 3-char or zero-padded 4-char header (e.g. `7E8 04 41 0C 0B B8` or `07E8 ...`).
             if (protocolFamily != ProtocolFamily.LEGACY &&
                 tokens.size >= 2 &&
-                hex3Regex.matches(tokens[0]) &&
+                (hex3Regex.matches(tokens[0]) || paddedCan11Regex.matches(tokens[0])) &&
                 tokens.drop(1).all { hex2Regex.matches(it) }
             ) {
-                val ecu = tokens[0].uppercase()
+                val (ecu, framing) = normalizeCanHeader(tokens[0])
                 val frameBytes = tokens.drop(1).map { it.toInt(16) }
-                ingestIsoTpFrame(ecu, frameBytes, WireFraming.ISO_TP_CAN11, pending, completed)
+                ingestIsoTpFrame(ecu, frameBytes, framing, pending, completed)
                 continue
             }
 
@@ -286,6 +326,20 @@ object IsoTpReassembler {
                 framing = WireFraming.HEADERLESS_MULTIFRAME,
                 sequenceError = headerlessSeqError || (declaredLength != null && declaredLength > headerlessBuffer.size)
             )
+        }
+
+        // Flush any headed colon-indexed multi-frame buffers accumulated per ECU.
+        for (partial in headedIndexedPending.values) {
+            if (partial.bytes.isNotEmpty()) {
+                val declaredLength = partial.expectedLength
+                val expected = declaredLength?.coerceAtMost(partial.bytes.size) ?: partial.bytes.size
+                completed += EcuMessage(
+                    ecuAddress = partial.ecuAddress,
+                    payload = partial.bytes.take(expected).toByteArrayFromInts(),
+                    framing = partial.framing,
+                    sequenceError = partial.sequenceError || (declaredLength != null && declaredLength > partial.bytes.size)
+                )
+            }
         }
 
         // Flush any remaining partial ISO-TP transfers so partial/truncated frames are never lost silently.
@@ -474,6 +528,15 @@ object IsoTpReassembler {
             }
         }
         return (crc xor 0xFF) == (bytes.last() and 0xFF)
+    }
+
+    private fun normalizeCanHeader(raw: String): Pair<String, WireFraming> {
+        val upper = raw.uppercase()
+        return when {
+            upper.length == 4 && paddedCan11Regex.matches(upper) -> upper.substring(1) to WireFraming.ISO_TP_CAN11
+            upper.length == 8 -> upper to WireFraming.ISO_TP_CAN29
+            else -> upper to WireFraming.ISO_TP_CAN11
+        }
     }
 
     private fun orderPrimaryEcuFirst(messages: List<EcuMessage>): List<EcuMessage> {

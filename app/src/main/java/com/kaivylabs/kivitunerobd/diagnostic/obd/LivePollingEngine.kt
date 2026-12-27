@@ -87,6 +87,9 @@ class LivePollingEngine(
         protocol.family == ProtocolFamily.CAN_11BIT || protocol.family == ProtocolFamily.CAN_29BIT
 
     @Volatile
+    private var multiPidRejectedByVehicle: Boolean = false
+
+    @Volatile
     private var multiPidAllowed: Boolean = supportsMultiPid && protocolSupportsMultiPid
 
     @Volatile
@@ -94,24 +97,18 @@ class LivePollingEngine(
 
     private enum class FastAtstState { PENDING, APPLIED, REVERTED }
 
+    private val isLegacyTimingProtocol: Boolean =
+        protocol.family == ProtocolFamily.LEGACY || protocol.family == ProtocolFamily.UNKNOWN
+
     private val fastAtstEligible: Boolean = optimizeSingleEcuResponseTimer &&
+        isLegacyTimingProtocol &&
         vehicleProfile.transportMode == ProtocolTransportMode.ELM327 &&
         customInitCommands.none { it.startsWith("ATST") }
 
-    private val fastAtstCommand: String =
-        if (protocol.family == ProtocolFamily.LEGACY || protocol.family == ProtocolFamily.UNKNOWN) {
-            "ATST28"
-        } else {
-            "ATST18"
-        }
+    private val fastAtstCommand: String = "ATST28"
 
     private val baselineAtstCommand: String =
-        negotiatedInitCommands.lastOrNull { it.startsWith("ATST") }
-            ?: if (protocol.family == ProtocolFamily.LEGACY || protocol.family == ProtocolFamily.UNKNOWN) {
-                "ATST62"
-            } else {
-                "ATST32"
-            }
+        negotiatedInitCommands.lastOrNull { it.startsWith("ATST") } ?: "ATST62"
 
     @Volatile
     private var fastAtstState: FastAtstState =
@@ -142,11 +139,16 @@ class LivePollingEngine(
         selectedLivePids = pids
     }
 
+    private fun disableMultiPidForSession() {
+        multiPidRejectedByVehicle = true
+        multiPidAllowed = false
+    }
+
     fun updatePollingConfig(preset: PollingRatePreset, enableMultiPid: Boolean) {
         cycleDelayMs = preset.cycleDelayMs
         activeAtrvIntervalMs = preset.atrvIntervalMs
         maxBatchSizeCap = preset.maxBatchSize.coerceIn(1, 6)
-        multiPidAllowed = enableMultiPid && supportsMultiPid && protocolSupportsMultiPid
+        multiPidAllowed = enableMultiPid && supportsMultiPid && protocolSupportsMultiPid && !multiPidRejectedByVehicle
     }
 
     private fun markSnapshotDirtyAndEmitIfDue(force: Boolean = false) {
@@ -346,6 +348,41 @@ class LivePollingEngine(
                 }
 
                 val stepTimestamp = clockMs()
+                suspend fun pollSingleAndAccount(targetPid: Int): Boolean {
+                    val hadPreviousReading = store.hasReading(targetPid)
+                    return when (pollSinglePid(targetPid, lastPolledMs)) {
+                        PollStepStatus.FATAL -> false
+                        PollStepStatus.TIMEOUT -> {
+                            if (!handleFastAtstFeedback(succeeded = false, suspiciousMissOrTimeout = true)) {
+                                return false
+                            }
+                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                onLinkLost("Adapter timed out repeatedly.")
+                                return false
+                            }
+                            true
+                        }
+                        PollStepStatus.TRANSIENT -> {
+                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                                onLinkLost("Adapter bus errors persisted during polling.")
+                                return false
+                            }
+                            true
+                        }
+                        PollStepStatus.OK -> {
+                            consecutiveTransportErrors = 0
+                            handleFastAtstFeedback(succeeded = true, suspiciousMissOrTimeout = false)
+                        }
+                        PollStepStatus.MISS -> {
+                            consecutiveTransportErrors = 0
+                            handleFastAtstFeedback(
+                                succeeded = false,
+                                suspiciousMissOrTimeout = hadPreviousReading || fastAtstState == FastAtstState.APPLIED
+                            )
+                        }
+                    }
+                }
+
                 if (batch.size > 1) {
                     val cmd = "01" + batch.joinToString("") { it.toHex2() }
                     when (val res = session.executeRaw(cmd, timeoutMs = pollTimeoutMs)) {
@@ -353,28 +390,27 @@ class LivePollingEngine(
                             val lines = ElmResponseNormalizer.normalizeLines(res.value, cmd)
                             val err = ElmResponseNormalizer.classifyAdapterError(lines, res.value)
                             if (err != null) {
+                                disableMultiPidForSession()
                                 if (err is ObdOutcome.AdapterError) {
-                                    handleTransientAdapterError(err.token)
-                                } else {
-                                    // ECU or adapter rejected multi-PID; fall back cleanly to single-PID.
-                                    multiPidAllowed = false
-                                    when (pollSinglePid(batch.first(), lastPolledMs)) {
-                                        PollStepStatus.FATAL -> break
-                                        PollStepStatus.OK -> consecutiveTransportErrors = 0
-                                        else -> Unit
+                                    val fatalMsg = handleTransientAdapterError(err.token)
+                                    if (fatalMsg != null) {
+                                        onLinkLost(fatalMsg)
+                                        break
                                     }
                                 }
+                                if (!pollSingleAndAccount(batch.first())) break
                             } else {
                                 val msgs = IsoTpReassembler.parseCompleteMessages(lines, protocol.family)
                                 val decoded = PidCatalog.decodeMultiPidMode01(batch, msgs, stepTimestamp)
                                 if (decoded.isEmpty()) {
-                                    multiPidAllowed = false
-                                    if (pollSinglePid(batch.first(), lastPolledMs) == PollStepStatus.FATAL) {
-                                        break
-                                    }
+                                    disableMultiPidForSession()
+                                    if (!pollSingleAndAccount(batch.first())) break
                                 } else {
                                     consecutiveTransportErrors = 0
-                                    decoded.forEach { lastPolledMs[it.pid] = stepTimestamp }
+                                    batch.forEach { lastPolledMs[it] = stepTimestamp }
+                                    if (decoded.mapTo(hashSetOf()) { it.pid }.size < batch.size) {
+                                        disableMultiPidForSession()
+                                    }
                                     recordDecodedBatch(decoded, stepTimestamp)
                                     if (!handleFastAtstFeedback(succeeded = true, suspiciousMissOrTimeout = false)) break
                                 }
@@ -385,43 +421,20 @@ class LivePollingEngine(
                             break
                         }
                         is ObdOutcome.Timeout -> {
+                            disableMultiPidForSession()
                             if (!handleFastAtstFeedback(succeeded = false, suspiciousMissOrTimeout = true)) break
-                            if (!res.resynced || ++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
+                            if (!res.resynced) {
                                 onLinkLost("Adapter timed out during live telemetry polling.")
                                 break
                             }
+                            if (!pollSingleAndAccount(batch.first())) break
                         }
                         else -> {
-                            multiPidAllowed = false
+                            disableMultiPidForSession()
                         }
                     }
                 } else {
-                    val targetPid = batch.first()
-                    val hadPreviousReading = store.hasReading(targetPid)
-                    when (pollSinglePid(targetPid, lastPolledMs)) {
-                        PollStepStatus.FATAL -> break
-                        PollStepStatus.TIMEOUT -> {
-                            if (!handleFastAtstFeedback(succeeded = false, suspiciousMissOrTimeout = true)) break
-                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
-                                onLinkLost("Adapter timed out repeatedly.")
-                                break
-                            }
-                        }
-                        PollStepStatus.TRANSIENT -> {
-                            if (++consecutiveTransportErrors >= MAX_LINK_FAILURES) {
-                                onLinkLost("Adapter bus errors persisted during polling.")
-                                break
-                            }
-                        }
-                        PollStepStatus.OK -> {
-                            consecutiveTransportErrors = 0
-                            if (!handleFastAtstFeedback(succeeded = true, suspiciousMissOrTimeout = false)) break
-                        }
-                        PollStepStatus.MISS -> {
-                            consecutiveTransportErrors = 0
-                            if (!handleFastAtstFeedback(succeeded = false, suspiciousMissOrTimeout = hadPreviousReading)) break
-                        }
-                    }
+                    if (!pollSingleAndAccount(batch.first())) break
                 }
 
                 delay(cycleDelayMs)

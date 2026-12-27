@@ -65,6 +65,9 @@ class ConnectionCoordinator(
     @Volatile
     private var intentionalDisconnect: Boolean = false
 
+    private var lastSessionReadyMonoMs: Long = 0L
+    private var consecutiveRapidReconnects: Int = 0
+
     suspend fun connect(
         target: ConnectionTarget,
         preferredProtocol: ObdProtocol = ObdProtocol.AUTO,
@@ -72,6 +75,8 @@ class ConnectionCoordinator(
         customInitCommands: List<String> = emptyList()
     ): ObdOutcome<AdapterInitReport> = lifecycleMutex.withLock {
         intentionalDisconnect = false
+        lastSessionReadyMonoMs = 0L
+        consecutiveRapidReconnects = 0
         lastTarget = target
         lastProtocol = preferredProtocol
         lastVehicleProfile = vehicleProfile
@@ -84,6 +89,8 @@ class ConnectionCoordinator(
         intentionalDisconnect = true
         lifecycleMutex.withLock {
             intentionalDisconnect = true
+            lastSessionReadyMonoMs = 0L
+            consecutiveRapidReconnects = 0
             teardownActiveTransport()
             _activeTarget.value = null
             _initReport.value = null
@@ -104,6 +111,20 @@ class ConnectionCoordinator(
         val target = lastTarget
         if (intentionalDisconnect || target == null) {
             return@withLock ObdOutcome.TransportFailure("Reconnect skipped: no active target or user disconnected.")
+        }
+        val nowMono = System.nanoTime() / 1_000_000L
+        if (lastSessionReadyMonoMs > 0L) {
+            if ((nowMono - lastSessionReadyMonoMs) >= STABLE_SESSION_MS) {
+                consecutiveRapidReconnects = 0
+            } else {
+                consecutiveRapidReconnects++
+                if (consecutiveRapidReconnects > MAX_CONSECUTIVE_RAPID_RECONNECTS) {
+                    teardownActiveTransport()
+                    val msg = "Adapter link dropped repeatedly after connecting. Check OBD port seating or adapter settings."
+                    _connectionState.value = ConnectionState.Error(msg)
+                    return@withLock ObdOutcome.TransportFailure(msg)
+                }
+            }
         }
         var lastOutcome: ObdOutcome<AdapterInitReport> =
             ObdOutcome.TransportFailure("Reconnect did not execute")
@@ -195,6 +216,7 @@ class ConnectionCoordinator(
         if (outcome is ObdOutcome.Success && !intentionalDisconnect && transport.isOpen) {
             _initReport.value = outcome.value
             _activeSession.value = session
+            lastSessionReadyMonoMs = System.nanoTime() / 1_000_000L
             _connectionState.value = ConnectionState.SessionReady(
                 protocolName = outcome.value.protocolDescription ?: outcome.value.protocol.displayName,
                 ecuCount = outcome.value.respondingEcus.size
@@ -221,6 +243,8 @@ class ConnectionCoordinator(
 
     private companion object {
         const val CONNECTION_TIMEOUT_MS = 150_000L
+        const val STABLE_SESSION_MS = 30_000L
+        const val MAX_CONSECUTIVE_RAPID_RECONNECTS = 3
     }
 
     private fun describeOutcomeError(outcome: ObdOutcome<*>): String = when (outcome) {

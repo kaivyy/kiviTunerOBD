@@ -1,6 +1,7 @@
 package com.kaivylabs.kivitunerobd.diagnostic.elm327
 
 import com.kaivylabs.kivitunerobd.core.model.ConnectionState
+import com.kaivylabs.kivitunerobd.diagnostic.obd.DiscoveredPidSet
 import com.kaivylabs.kivitunerobd.diagnostic.obd.EcuMessage
 import com.kaivylabs.kivitunerobd.diagnostic.obd.IsoTpReassembler
 import com.kaivylabs.kivitunerobd.diagnostic.obd.SupportedPidDecoder
@@ -234,9 +235,15 @@ class Elm327Initializer(
         val atdpnRaw = runOptionalAt("ATDPN", steps).orEmpty()
         val atdpRaw = runOptionalAt("ATDP", steps)
         val parsedAtdpn = if (atdpnRaw.isNotBlank()) ObdProtocol.fromAtdpn(atdpnRaw) else ObdProtocol.AUTO
+        val parsedAtdp = if (parsedAtdpn == ObdProtocol.AUTO) {
+            ObdProtocol.fromAtdpDescription(atdpRaw)
+        } else {
+            ObdProtocol.AUTO
+        }
         val protocol = when {
             matchedScanProto != null -> matchedScanProto
             parsedAtdpn != ObdProtocol.AUTO -> parsedAtdpn
+            parsedAtdp != ObdProtocol.AUTO -> parsedAtdp
             forcedProtocolHint != null && forcedProtocolHint != ObdProtocol.AUTO -> forcedProtocolHint
             else -> config.preferredProtocol
         }
@@ -400,6 +407,7 @@ class Elm327Initializer(
             blockBasePid = 0x00
         )
 
+        val hasPollableBitmapPids = supportedBlock.supportedPids.any { it !in DiscoveredPidSet.bitmapMarkerPids }
         if (supportedBlock.supportedPids.isEmpty()) {
             return when (val coreRes = probeCoreMode01Pids(protocol.family, steps)) {
                 is CorePidProbeResult.Fatal -> coreRes.outcome
@@ -434,8 +442,20 @@ class Elm327Initializer(
             }
         }
 
+        val initialSupportedPids = linkedSetOf<Int>().apply { addAll(supportedBlock.supportedPids) }
+        val ecus = messages.map { it.ecuAddress }.toMutableSet()
+        if (!hasPollableBitmapPids) {
+            when (val coreRes = probeCoreMode01Pids(protocol.family, steps)) {
+                is CorePidProbeResult.Fatal -> return coreRes.outcome
+                is CorePidProbeResult.Success -> {
+                    initialSupportedPids.addAll(coreRes.pids)
+                    ecus.addAll(coreRes.ecus)
+                }
+                CorePidProbeResult.Empty -> Unit
+            }
+        }
+
         onStateChange(ConnectionState.VehicleBusDetected(atdpRaw ?: protocol.displayName))
-        val ecus = messages.map { it.ecuAddress }.toSet()
 
         return finishReady(
             firmwareId = firmwareId,
@@ -443,7 +463,7 @@ class Elm327Initializer(
             batteryVoltage = batteryVoltage,
             protocol = protocol,
             protocolDescription = atdpRaw?.removePrefix("AUTO, ")?.trim(),
-            supportedPids = supportedBlock.supportedPids,
+            supportedPids = initialSupportedPids,
             ecus = ecus,
             voltageWarning = voltageWarning,
             steps = steps,

@@ -429,23 +429,44 @@ fun ConnectionStatusBanner(
     activeProfileLabel: String? = null
 ) {
     val isError = connectionState is ConnectionState.Error
-    val title = if (isError) {
-        kiviText("Adapter connection lost", "Koneksi adaptor terputus")
-    } else {
-        disconnectedTitle
+    val title = when (connectionState) {
+        is ConnectionState.Error -> kiviText("Adapter connection lost", "Koneksi adaptor terputus")
+        is ConnectionState.Connecting -> kiviText("Connecting to adapter...", "Menghubungkan ke adaptor...")
+        is ConnectionState.AdapterConnected -> kiviText("Initializing adapter...", "Menginisialisasi adaptor...")
+        is ConnectionState.AdapterInitialized -> kiviText("Probing vehicle ECU...", "Mendeteksi ECU kendaraan...")
+        else -> disconnectedTitle
     }
-    val message = if (connectionState is ConnectionState.Error) {
-        val profileSuffix = activeProfileLabel?.let { label ->
-            kiviText("\nActive profile: $label", "\nProfil aktif: $label")
-        }.orEmpty()
-        "${connectionState.message}$profileSuffix"
-    } else {
-        disconnectedMessage
+    val message = when (connectionState) {
+        is ConnectionState.Error -> {
+            val profileSuffix = activeProfileLabel?.let { label ->
+                kiviText("\nActive profile: $label", "\nProfil aktif: $label")
+            }.orEmpty()
+            "${connectionState.message}$profileSuffix"
+        }
+        is ConnectionState.Connecting -> kiviText(
+            "Establishing link to ${connectionState.transportLabel}. Sensor readings will resume automatically.",
+            "Menyambungkan ulang ke ${connectionState.transportLabel}. Pembacaan sensor akan dilanjutkan otomatis."
+        )
+        is ConnectionState.AdapterConnected -> kiviText(
+            "Configuring ${connectionState.adapterName} for OBD communication.",
+            "Mengonfigurasi ${connectionState.adapterName} untuk komunikasi OBD."
+        )
+        is ConnectionState.AdapterInitialized -> kiviText(
+            "Adapter is ready. Detecting vehicle protocol and supported sensors.",
+            "Adaptor siap. Mendeteksi protokol kendaraan dan sensor yang didukung."
+        )
+        else -> disconnectedMessage
+    }
+    val resolvedActionLabel = when (connectionState) {
+        is ConnectionState.Connecting,
+        is ConnectionState.AdapterConnected,
+        is ConnectionState.AdapterInitialized -> kiviText("View Connection", "Lihat Koneksi")
+        else -> actionLabel
     }
     HonestStatusBanner(
         title = title,
         message = message,
-        actionLabel = actionLabel,
+        actionLabel = resolvedActionLabel,
         onAction = onAction,
         modifier = modifier,
         isError = isError

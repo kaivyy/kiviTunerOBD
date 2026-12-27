@@ -9,8 +9,13 @@ import com.kaivylabs.kivitunerobd.diagnostic.obd.Mode06Decoder
 import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.readiness.ReadinessDecoder
 import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.VehicleInfoDecoder
+import com.kaivylabs.kivitunerobd.transport.ObdTransport
+import com.kaivylabs.kivitunerobd.transport.TransportCapabilities
+import com.kaivylabs.kivitunerobd.transport.TransportType
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatedElmTransport
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatorProfile
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -213,5 +218,69 @@ class Elm327SessionAndSimulatorTest {
         }
         assertFalse(suspendSession.isPollingSuspended.value)
         suspendTransport.close()
+    }
+
+    @Test
+    fun continuation_only_0100_bitmap_merges_core_pids_and_parses_atdp_when_atdpn_fails() = runBlocking {
+        assertEquals(
+            ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
+            ObdProtocol.fromAtdpDescription("AUTO, ISO 15765-4 (CAN 11/500)")
+        )
+        assertEquals(
+            ObdProtocol.ISO_15765_4_CAN_29BIT_250K,
+            ObdProtocol.fromAtdpDescription("ISO 15765-4 (CAN 29/250)")
+        )
+        assertEquals(
+            ObdProtocol.ISO_14230_4_KWP_5BAUD,
+            ObdProtocol.fromAtdpDescription("ISO 14230-4 KWP (5 baud init)")
+        )
+        assertEquals(
+            ObdProtocol.USER2_CAN,
+            ObdProtocol.fromAtdpDescription("USER2 (CAN 11/50 Kbaud)")
+        )
+
+        val mock = object : ObdTransport {
+            private val ch = Channel<ByteArray>(Channel.UNLIMITED)
+            override val transportType = TransportType.SIMULATOR
+            override val capabilities = TransportCapabilities(256, true, "ContOnlyMock")
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override var isOpen = false
+            override val generationId = 3001L
+
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                val cmd = bytes.toString(Charsets.US_ASCII).trim()
+                val reply = when (cmd) {
+                    "ATZ" -> "ELM327 v1.5\r>"
+                    "ATI" -> "ELM327 v1.5\r>"
+                    "AT@1" -> "OBDII\r>"
+                    "ATRV" -> "14.1V\r>"
+                    "ATDPN" -> "?\r>"
+                    "ATDP" -> "AUTO, ISO 15765-4 (CAN 11/500)\r>"
+                    "0100" -> "7E8 06 41 00 00 00 00 01\r>"
+                    "010C" -> "7E8 04 41 0C 0B B8\r>"
+                    "0105" -> "7E8 03 41 05 80\r>"
+                    "010D" -> "7E8 03 41 0D 28\r>"
+                    "ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATCAF1", "ATAL", "ATSP0" -> "OK\r>"
+                    else -> "NO DATA\r>"
+                }
+                ch.trySend(reply.toByteArray(Charsets.US_ASCII))
+            }
+        }
+        mock.open()
+        val outcome = Elm327Initializer(
+            session = Elm327Session(mock),
+            config = ElmInitConfig(postResetDelayMs = 0L)
+        ).initialize("ContOnly")
+        mock.close()
+
+        assertTrue(outcome is ObdOutcome.Success)
+        val report = (outcome as ObdOutcome.Success).value
+        assertEquals(ObdProtocol.ISO_15765_4_CAN_11BIT_500K, report.protocol)
+        assertTrue(0x20 in report.initialSupportedPids)
+        assertTrue(0x0C in report.initialSupportedPids)
+        assertTrue(0x05 in report.initialSupportedPids)
+        assertTrue(0x0D in report.initialSupportedPids)
     }
 }

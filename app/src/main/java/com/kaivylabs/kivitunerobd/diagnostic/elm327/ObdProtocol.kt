@@ -46,5 +46,40 @@ enum class ObdProtocol(
             val token = match.groupValues[1][0]
             return entries.firstOrNull { it.code == token } ?: AUTO
         }
+
+        fun fromAtdpDescription(raw: String?): ObdProtocol {
+            val upper = raw?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return AUTO
+            return when {
+                upper.contains("J1939") -> SAE_J1939_CAN
+                upper.contains("CAN") -> {
+                    val is29Bit = upper.contains("29/500") ||
+                        upper.contains("29/250") ||
+                        upper.contains("29-BIT") ||
+                        upper.contains("29 BIT")
+                    val is250K = upper.contains("/250") || Regex("(?<!\\d)250\\s*K").containsMatchIn(upper)
+                    val is125K = Regex("(?<!\\d)125\\s*K").containsMatchIn(upper)
+                    val is50K = Regex("(?<!\\d)50\\s*K").containsMatchIn(upper)
+                    when {
+                        is29Bit && is250K -> ISO_15765_4_CAN_29BIT_250K
+                        is29Bit -> ISO_15765_4_CAN_29BIT_500K
+                        is250K -> ISO_15765_4_CAN_11BIT_250K
+                        is125K -> USER1_CAN
+                        is50K -> USER2_CAN
+                        else -> ISO_15765_4_CAN_11BIT_500K
+                    }
+                }
+                upper.contains("14230") || upper.contains("KWP") -> {
+                    if (upper.contains("5 BAUD") || upper.contains("5-BAUD") || upper.contains("5BAUD")) {
+                        ISO_14230_4_KWP_5BAUD
+                    } else {
+                        ISO_14230_4_KWP_FAST
+                    }
+                }
+                upper.contains("9141") -> ISO_9141_2
+                upper.contains("PWM") -> SAE_J1850_PWM
+                upper.contains("VPW") -> SAE_J1850_VPW
+                else -> AUTO
+            }
+        }
     }
 }

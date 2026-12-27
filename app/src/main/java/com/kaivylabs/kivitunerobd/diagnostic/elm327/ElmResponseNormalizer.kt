@@ -23,7 +23,7 @@ object ElmResponseNormalizer {
 
     private val hexTokenRegex = Regex("^[0-9A-Fa-f]{2,3}$")
     private val compactHexRegex = Regex("^[0-9A-Fa-f]{4,}$")
-    private val indexedHexRegex = Regex("^[0-9A-Fa-f]:[0-9A-Fa-f\\s]{4,}$")
+    private val indexedHexRegex = Regex("^(?:(?:[0-9A-Fa-f]{3}|0[0-7][0-9A-Fa-f]{2}|[0-9A-Fa-f]{8})\\s+)?[0-9A-Fa-f]:[0-9A-Fa-f\\s]{2,}$")
     private val voltageRegex = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*[Vv]?")
 
     fun normalizeLines(raw: String, sentCommand: String? = null): List<String> {

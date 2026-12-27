@@ -5,11 +5,17 @@ import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmInitConfig
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Initializer
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
+import com.kaivylabs.kivitunerobd.transport.ObdTransport
+import com.kaivylabs.kivitunerobd.transport.TransportCapabilities
+import com.kaivylabs.kivitunerobd.transport.TransportType
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatedElmTransport
 import com.kaivylabs.kivitunerobd.transport.simulator.SimulatorProfile
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -88,5 +94,61 @@ class PidDiscoveryServiceTest {
             blockBasePid = 0x00
         ).supportedPids
         assertEquals(setOf(1, 2, 3, 4), mode09Counter)
+    }
+
+    @Test
+    fun discover_reports_link_loss_on_unresponsive_timeout_and_probe_core_pids_recovers_empty_bitmap() = runBlocking {
+        val deadOn0120 = object : ObdTransport {
+            private val ch = Channel<ByteArray>(Channel.UNLIMITED)
+            override val transportType = TransportType.SIMULATOR
+            override val capabilities = TransportCapabilities(256, true, "Dead0120Mock")
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override var isOpen = false
+            override val generationId = 2001L
+
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                // Intentionally send nothing so 0120 times out without resync.
+            }
+        }
+        deadOn0120.open()
+        val deadRes = PidDiscoveryService.discoverMode01(
+            session = Elm327Session(deadOn0120, resyncTimeoutMs = 60L),
+            protocolFamily = ProtocolFamily.CAN_11BIT,
+            initialBlock00 = setOf(0x20),
+            timeoutMs = 80L
+        )
+        assertNotNull("Expected linkLostReason when 0120 times out without resync", deadRes.linkLostReason)
+        assertFalse(deadOn0120.isOpen)
+
+        val coreMock = object : ObdTransport {
+            private val ch = Channel<ByteArray>(Channel.UNLIMITED)
+            override val transportType = TransportType.SIMULATOR
+            override val capabilities = TransportCapabilities(256, true, "CoreProbeMock")
+            override val incomingBytes: ReceiveChannel<ByteArray> = ch
+            override var isOpen = false
+            override val generationId = 2002L
+
+            override suspend fun open() { isOpen = true }
+            override suspend fun close() { isOpen = false; ch.close() }
+            override suspend fun write(bytes: ByteArray) {
+                val cmd = bytes.toString(Charsets.US_ASCII).trim()
+                val reply = when (cmd) {
+                    "010C" -> "7E8 04 41 0C 0B B8\r>"
+                    "0105" -> "7E8 03 41 05 80\r>"
+                    else -> "NO DATA\r>"
+                }
+                ch.trySend(reply.toByteArray(Charsets.US_ASCII))
+            }
+        }
+        coreMock.open()
+        val core = PidDiscoveryService.probeCorePids(
+            session = Elm327Session(coreMock),
+            protocolFamily = ProtocolFamily.CAN_11BIT
+        )
+        coreMock.close()
+        assertEquals(setOf(0x0C, 0x05), core.pollableSensorPids)
+        assertEquals(setOf(0x0C, 0x05), core.perEcu["7E8"])
     }
 }

@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.2.9] - 2026-12-27 (Universal CAN Multi-PID Fallback & Latch, CAN Framing Broadening, Discovery Link-Loss Guard & Honest Connection Banner)
+
+### Fixed
+- **CAN multi-PID fallback, per-session latch & single-ECU `ATST` timing (`LivePollingEngine`)**:
+  - Added per-session `multiPidRejectedByVehicle` latch preserved across `UserPreferences` emissions in `updatePollingConfig()`.
+  - Triggered immediate single-PID fallback (`pollSingleAndAccount`) when a multi-PID batch returns `AdapterError` (handling fatal `handleTransientAdapterError()` return values cleanly), `NoData`, undecoded/partial replies, or a resynced `Timeout`.
+  - Removed aggressive `ATST18` tuning on CAN (leaving native `ATAT1` active while keeping `ATST28` only on single-ECU `LEGACY`/`UNKNOWN`), and fixed `ATST28 -> ATST62` revert on consecutive misses including unread advertised PIDs.
+- **Zero-padded 11-bit CAN IDs & headed colon-indexed multi-frame parsing (`IsoTpReassembler`, `ElmResponseNormalizer`)**:
+  - Normalized zero-padded 4-digit 11-bit CAN IDs (`07E8 ...`) to `7E8` and added per-ECU headed colon-indexed CAN multi-frame (`7E8 0:...`, `7E8 1:...`, optional `7E8 008` length line) reassembly while keeping `<DATA ERROR` classified strictly as `AdapterError`.
+- **`ATDP` description fallback, continuation-only `0100` bitmap & discovery link-loss propagation (`ObdProtocol`, `Elm327Initializer`, `PidDiscoveryService`)**:
+  - Added `ObdProtocol.fromAtdpDescription()` fallback when `ATDPN` returns `?` (keeping `fromAtdpn()` unchanged).
+  - Merged probed core Mode `01` PIDs when `0100` returns a continuation-only `{0x20}` bitmap (preserving `0x20` so `0120` is still queried).
+  - Propagated `linkLostReason` out of `PidDiscoveryService.discoverMode01()` and added `PidDiscoveryService.probeCorePids()` for empty Mode `01` discovery results.
+- **Reconnect cleanup, CAN timeout headroom, reconnect-storm ceiling & transitional banners (`AppContainer`, `ConnectionCoordinator`, `MetricCards`)**:
+  - Stopped active polling and cleared stale telemetry immediately when entering `ConnectionState.Connecting`.
+  - Raised CAN `enginePollTimeoutMs` from `1,500 ms` to `2,500 ms`, handled discovery `linkLostReason`, and invoked `probeCorePids()` when Mode `01` discovery yields zero pollable sensor PIDs.
+  - Added a rapid-reconnect storm guard in `ConnectionCoordinator` (`>3` rapid drops within `30s` transitions to `ConnectionState.Error`).
+  - Updated `ConnectionStatusBanner` to show honest transitional status text and `View Connection` / `Lihat Koneksi` for `Connecting`, `AdapterConnected`, and `AdapterInitialized`.
+
+### Verified
+- Added 8 JVM regression tests across `LivePollingEngineTest`, `IsoTpReassemblerTest`, `PidDiscoveryServiceTest`, `Elm327SessionAndSimulatorTest`, and `ConnectionCoordinatorTest`.
+- Local Gradle verification passed with `37` test suites (`204` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 11`, `versionName = "0.2.9"`).
+
 ## [0.2.8] - 2026-12-24 (Physical-Header K-Line & CAN UDS DTC Fallbacks, ISO 14230-3 Mode 13/17/18 Expansion & Legacy Frame Parsing)
 
 ### Fixed

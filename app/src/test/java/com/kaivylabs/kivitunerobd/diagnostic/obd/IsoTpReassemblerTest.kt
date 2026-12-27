@@ -4,6 +4,7 @@ import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcDecoder
 import com.kaivylabs.kivitunerobd.diagnostic.dtc.DtcStatus
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ObdOutcome
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ProtocolFamily
+import com.kaivylabs.kivitunerobd.diagnostic.pid.PidCatalog
 import com.kaivylabs.kivitunerobd.diagnostic.vehicle_info.VehicleInfoDecoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -382,6 +383,49 @@ class IsoTpReassemblerTest {
         )
         assertEquals(WireFraming.BARE, corrupted11Byte.single().framing)
         assertEquals(0x48, corrupted11Byte.single().payload[0].toInt() and 0xFF)
+    }
+
+    @Test
+    fun parses_zero_padded_can11_and_headed_colon_indexed_multiframe_responses() {
+        val padded = IsoTpReassembler.parseCompleteMessages(
+            listOf("07E8 04 41 0C 0B B8"),
+            ProtocolFamily.CAN_11BIT
+        )
+        assertEquals(1, padded.size)
+        assertEquals(WireFraming.ISO_TP_CAN11, padded[0].framing)
+        assertEquals("7E8", padded[0].ecuAddress)
+        assertEquals(750.0, PidCatalog.decodeMode01(0x0C, padded, 1L).single().value, 0.01)
+
+        val headedWithLen = IsoTpReassembler.parseCompleteMessages(
+            listOf(
+                "7E8 008",
+                "7E8 0: 41 0C 0B B8 0D 50",
+                "7E8 1: 05 80 AA AA AA AA"
+            ),
+            ProtocolFamily.CAN_11BIT
+        )
+        assertEquals(1, headedWithLen.size)
+        assertEquals(WireFraming.ISO_TP_CAN11, headedWithLen[0].framing)
+        assertEquals("7E8", headedWithLen[0].ecuAddress)
+        assertEquals(8, headedWithLen[0].payload.size)
+        val decodedLen = PidCatalog.decodeMultiPidMode01(listOf(0x0C, 0x0D, 0x05), headedWithLen, 1L)
+        assertEquals(750.0, decodedLen.first { it.pid == 0x0C }.value, 0.01)
+        assertEquals(80.0, decodedLen.first { it.pid == 0x0D }.value, 0.01)
+        assertEquals(88.0, decodedLen.first { it.pid == 0x05 }.value, 0.01)
+
+        val paddedNoLen = IsoTpReassembler.parseCompleteMessages(
+            listOf(
+                "07E8 0:410C0BB80D50",
+                "07E8 1:0580"
+            ),
+            ProtocolFamily.CAN_11BIT
+        )
+        assertEquals(1, paddedNoLen.size)
+        assertEquals("7E8", paddedNoLen[0].ecuAddress)
+        val decodedNoLen = PidCatalog.decodeMultiPidMode01(listOf(0x0C, 0x0D, 0x05), paddedNoLen, 1L)
+        assertEquals(750.0, decodedNoLen.first { it.pid == 0x0C }.value, 0.01)
+        assertEquals(80.0, decodedNoLen.first { it.pid == 0x0D }.value, 0.01)
+        assertEquals(88.0, decodedNoLen.first { it.pid == 0x05 }.value, 0.01)
     }
 
     private fun Int.hex2(): String = (this and 0xFF).toString(16).uppercase().padStart(2, '0')
