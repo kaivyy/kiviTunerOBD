@@ -140,6 +140,12 @@ class ConnectionCoordinator(
         lastOutcome
     }
 
+    fun refreshCommandTraces() {
+        _activeSession.value?.let { session ->
+            _commandTraces.value = session.recentTraces()
+        }
+    }
+
     suspend fun runCapabilityCheck(): ObdOutcome<AdapterCapabilityReport> {
         val session = _activeSession.value
             ?: return ObdOutcome.TransportFailure("No active adapter session.")

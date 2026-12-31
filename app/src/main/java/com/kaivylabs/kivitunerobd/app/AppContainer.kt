@@ -273,10 +273,13 @@ class AppContainer(appContext: Context) {
 
     private var activePollingEngine: LivePollingEngine? = null
     private var snapshotForwardJob: Job? = null
+    private var discoveryJob: Job? = null
     private var connectJob: Deferred<ObdOutcome<AdapterInitReport>>? = null
     private var currentPollingScope: PollingScope = PollingScope.DASHBOARD
     private var currentPollingRate: PollingRatePreset = PollingRatePreset.BALANCED
-    private var currentMultiPidEnabled: Boolean = true
+    private var currentMultiPidEnabled: Boolean = false
+    @Volatile
+    private var multiPidRejectedTarget: ConnectionTarget? = null
     private var livePinsHydrated: Boolean = false
 
     private val _vehicles = MutableStateFlow<List<VehicleProfile>>(emptyList())
@@ -337,14 +340,22 @@ class AppContainer(appContext: Context) {
         appUpdateManager.initializeAndMaybeAutoCheck()
     }
 
+    private fun isMultiPidPermittedForActiveTarget(): Boolean =
+        currentMultiPidEnabled &&
+            (multiPidRejectedTarget == null || multiPidRejectedTarget != connectionCoordinator.activeTarget.value)
+
     private fun observePreferencesForLivePolling() {
         appScope.launch {
             userPreferencesStore.preferences.collect { prefs ->
+                val prevMultiPid = currentMultiPidEnabled
                 currentPollingRate = prefs.pollingRate
                 currentMultiPidEnabled = prefs.multiPidBatchingEnabled
+                if (!prevMultiPid && prefs.multiPidBatchingEnabled) {
+                    multiPidRejectedTarget = null
+                }
                 activePollingEngine?.updatePollingConfig(
                     preset = prefs.pollingRate,
-                    enableMultiPid = prefs.multiPidBatchingEnabled
+                    enableMultiPid = isMultiPidPermittedForActiveTarget()
                 )
                 if (!livePinsHydrated) {
                     livePinsHydrated = true
@@ -631,6 +642,7 @@ class AppContainer(appContext: Context) {
         vehicleProfile: VehicleProtocolProfile = _activeProfile.value
     ): Deferred<ObdOutcome<AdapterInitReport>> {
         connectJob?.cancel()
+        multiPidRejectedTarget = null
         val sanitizedCustom = VehicleProtocolProfile.parseAndSanitizeCustomAtCommands(_customInitString.value)
         val deferred = appScope.async(Dispatchers.IO) {
             connectionCoordinator.connect(
@@ -647,6 +659,7 @@ class AppContainer(appContext: Context) {
     fun disconnectAdapter() {
         connectJob?.cancel()
         connectJob = null
+        multiPidRejectedTarget = null
         appScope.launch(Dispatchers.IO) {
             connectionCoordinator.disconnect()
         }
@@ -654,12 +667,21 @@ class AppContainer(appContext: Context) {
 
     private fun observeConnectionForPolling() {
         appScope.launch {
-            connectionCoordinator.connectionState.collectLatest { state ->
+            connectionCoordinator.connectionState.collect { state ->
                 when (state) {
-                    is ConnectionState.SessionReady -> startDiscoveryAndPolling()
+                    is ConnectionState.SessionReady -> {
+                        discoveryJob?.cancel()
+                        discoveryJob = appScope.launch {
+                            startDiscoveryAndPolling()
+                        }
+                    }
                     ConnectionState.Disconnected,
                     is ConnectionState.Error,
-                    is ConnectionState.Connecting -> stopPollingAndReset()
+                    is ConnectionState.Connecting -> {
+                        discoveryJob?.cancel()
+                        discoveryJob = null
+                        stopPollingAndReset()
+                    }
                     is ConnectionState.AdapterConnected,
                     is ConnectionState.AdapterInitialized,
                     is ConnectionState.VehicleBusDetected -> Unit
@@ -695,10 +717,12 @@ class AppContainer(appContext: Context) {
         }
         if (discovered.linkLostReason != null) {
             appScope.launch {
+                connectionCoordinator.refreshCommandTraces()
                 connectionCoordinator.reconnectIfAllowed(expectedSession = session)
             }
             return
         }
+        if (connectionCoordinator.activeSession.value !== session) return
         val pollablePids = linkedSetOf<Int>().apply {
             addAll(discovered.pollableSensorPids)
             addAll(initReport.jobdSupportedPids)
@@ -758,12 +782,14 @@ class AppContainer(appContext: Context) {
             }
             if (core.linkLostReason != null) {
                 appScope.launch {
+                    connectionCoordinator.refreshCommandTraces()
                     connectionCoordinator.reconnectIfAllowed(expectedSession = session)
                 }
                 return
             }
             pollablePids.addAll(core.pollableSensorPids)
         }
+        if (connectionCoordinator.activeSession.value !== session) return
         telemetryStore.startSession(pollablePids)
         initReport.batteryVoltage?.let { volts ->
             telemetryStore.recordAdapterVoltage(volts, System.currentTimeMillis())
@@ -810,6 +836,7 @@ class AppContainer(appContext: Context) {
             },
             onLinkLost = {
                 appScope.launch {
+                    connectionCoordinator.refreshCommandTraces()
                     connectionCoordinator.reconnectIfAllowed(expectedSession = session)
                 }
             },
@@ -828,9 +855,12 @@ class AppContainer(appContext: Context) {
             },
             negotiatedInitCommands = initReport.negotiatedInitCommands,
             jobdLocalPids = initReport.jobdLocalPids,
-            optimizeSingleEcuResponseTimer = initReport.respondingEcus.size <= 1
+            optimizeSingleEcuResponseTimer = initReport.respondingEcus.size <= 1,
+            onMultiPidRejected = {
+                multiPidRejectedTarget = connectionCoordinator.activeTarget.value
+            }
         ).apply {
-            updatePollingConfig(currentPollingRate, currentMultiPidEnabled)
+            updatePollingConfig(currentPollingRate, isMultiPidPermittedForActiveTarget())
             setScope(currentPollingScope)
             setSelectedLivePids(_selectedLivePids.value)
         }

@@ -113,7 +113,7 @@ data class UserPreferences(
     val activeCustomProfileId: String? = null,
     val retentionPolicy: DataRetentionPolicy = DataRetentionPolicy.MAX_50_SESSIONS,
     val pollingRate: PollingRatePreset = PollingRatePreset.BALANCED,
-    val multiPidBatchingEnabled: Boolean = true,
+    val multiPidBatchingEnabled: Boolean = false,
     val pinnedLivePids: Set<Int> = emptySet(),
     val language: AppLanguage = AppLanguage.ENGLISH
 )

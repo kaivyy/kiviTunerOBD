@@ -717,8 +717,8 @@ internal fun howToUseTroubleshooting(language: AppLanguage): List<Troubleshootin
         ),
         solution = localizedText(
             language,
-            "kiviTunerOBD gives K-Line adapters 3.5s polling headroom, displays the exact disconnect reason banner across Dashboard/Live Data/Diagnostics, and automatically speeds up single-ECU ATST wait timers with safe fallback. For faster live graphs, use Performance or Balanced polling and pin 2-4 sensors (disable Multi-PID Batching if a clone drops). Use Settings -> Storage -> 'Compact & Optimize SQLite' anytime.",
-            "kiviTunerOBD memberi batas tunggu 3,5 detik pada K-Line, menampilkan pesan penyebab error secara jelas saat putus, dan otomatis menala jeda ATST pada 1 ECU (dengan fallback aman). Untuk respons paling cepat, gunakan preset Frekuensi Tinggi / Seimbang dan sematkan 2-4 sensor saja."
+            "kiviTunerOBD gives K-Line adapters 3.5s polling headroom, displays the exact disconnect reason banner across Dashboard/Live Data/Diagnostics, and automatically speeds up single-ECU K-Line ATST wait timers with safe fallback. Multi-PID Batching is off by default for maximum compatibility across all vehicles and adapters; keep it off if an adapter or ECU drops. For faster live graphs, use Performance or Balanced polling and pin 2-4 sensors. Use Settings -> Storage -> 'Compact & Optimize SQLite' anytime.",
+            "kiviTunerOBD memberi batas tunggu 3,5 detik pada K-Line, menampilkan pesan penyebab error secara jelas saat putus, dan otomatis menala jeda ATST pada 1 ECU K-Line (dengan fallback aman). Multi-PID Batching mati secara default agar kompatibel di semua mobil dan adaptor; biarkan mati jika adaptor atau ECU terputus. Untuk respons paling cepat, gunakan preset Frekuensi Tinggi / Seimbang dan sematkan 2-4 sensor saja."
         )
     ),
     TroubleshootingGuideItem(

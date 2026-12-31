@@ -65,7 +65,8 @@ class LivePollingEngine(
     private val negotiatedInitCommands: List<String> = emptyList(),
     private val jobdLocalPids: List<Int> = JobdMode21Engine.defaultLocalPids,
     private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val optimizeSingleEcuResponseTimer: Boolean = false
+    private val optimizeSingleEcuResponseTimer: Boolean = false,
+    private val onMultiPidRejected: () -> Unit = {}
 ) {
     private val usesJobd = vehicleProfile.group == ProtocolGroup.JOBD_JAPAN
     private val usesRawKlineMode21 = vehicleProfile == VehicleProtocolProfile.RAW_KLINE_DIRECT &&
@@ -140,8 +141,12 @@ class LivePollingEngine(
     }
 
     private fun disableMultiPidForSession() {
+        val newlyRejected = !multiPidRejectedByVehicle
         multiPidRejectedByVehicle = true
         multiPidAllowed = false
+        if (newlyRejected) {
+            onMultiPidRejected()
+        }
     }
 
     fun updatePollingConfig(preset: PollingRatePreset, enableMultiPid: Boolean) {
@@ -392,11 +397,7 @@ class LivePollingEngine(
                             if (err != null) {
                                 disableMultiPidForSession()
                                 if (err is ObdOutcome.AdapterError) {
-                                    val fatalMsg = handleTransientAdapterError(err.token)
-                                    if (fatalMsg != null) {
-                                        onLinkLost(fatalMsg)
-                                        break
-                                    }
+                                    delay(80L)
                                 }
                                 if (!pollSingleAndAccount(batch.first())) break
                             } else {
@@ -417,6 +418,7 @@ class LivePollingEngine(
                             }
                         }
                         is ObdOutcome.TransportFailure -> {
+                            disableMultiPidForSession()
                             onLinkLost(res.reason)
                             break
                         }
@@ -598,10 +600,12 @@ class LivePollingEngine(
 
     private suspend fun recoverAdapterWarmStart(): String? {
         return session.withCommandTransaction {
-            if (session.executeRaw("ATWS", timeoutMs = pollTimeoutMs) !is ObdOutcome.Success) {
-                return@withCommandTransaction "Adapter warm reset failed."
+            val ws = session.executeRaw("ATWS", timeoutMs = pollTimeoutMs)
+            if (ws is ObdOutcome.TransportFailure) return@withCommandTransaction ws.reason
+            if (ws is ObdOutcome.Timeout && !ws.resynced) return@withCommandTransaction "Adapter warm reset failed."
+            if (ws is ObdOutcome.Success) {
+                delay(350L)
             }
-            delay(120L)
             val commands = listOf("ATE0", "ATL0", "ATS1", "ATH1")
             if (!commands.all { hasAdapterAck(it) }) return@withCommandTransaction "Could not restore adapter framing."
             if (!restoreProtocolSelection()) return@withCommandTransaction "Could not restore the diagnostic protocol."
@@ -626,7 +630,10 @@ class LivePollingEngine(
     private suspend fun restoreProtocolSelection(): Boolean {
         if (hasAdapterAck("ATSP${protocol.code}")) return true
         val readback = session.executeRaw("ATDPN", timeoutMs = pollTimeoutMs) as? ObdOutcome.Success ?: return false
-        return ElmResponseNormalizer.normalizeLines(readback.value, "ATDPN").any { ObdProtocol.matchesAtdpn(it, protocol.code) }
+        return ElmResponseNormalizer.normalizeLines(readback.value, "ATDPN").any {
+            ObdProtocol.matchesAtdpn(it, protocol.code) ||
+                (protocol != ObdProtocol.AUTO && ObdProtocol.fromAtdpn(it) == protocol)
+        }
     }
 
     private suspend fun reapplyExtendedInitCommands(): String? {

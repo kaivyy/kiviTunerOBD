@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.10] - 2026-12-31 (Safe Single-PID Default, Crash-Proof Opt-In CAN Multi-PID & Reconnect Cleanup)
+
+### Changed
+- **Safe single-PID default (`ConnectionState`, `UserPreferencesStore`, `SettingsScreen`, `HowToUseScreen`)**: Changed `UserPreferences.multiPidBatchingEnabled` default to `false` (opt-in under `Settings -> Live Polling Rate`) for universal compatibility across all vehicles and ELM327 adapters, and updated bilingual Settings and Troubleshooting descriptions.
+
+### Fixed
+- **Opt-in CAN multi-PID fallback & recovery hardening (`LivePollingEngine`)**:
+  - Removed `ATWS`/`ATPC` recovery calls when a multi-PID batch returns `AdapterError` (latches off + `80 ms` settle + immediate single-PID fallback via `pollSingleAndAccount`).
+  - Added `onMultiPidRejected` invoked before `onLinkLost` on multi-PID `TransportFailure` and unresynced `Timeout`.
+  - Hardened `recoverAdapterWarmStart()` (`350 ms` settle and tolerant of clones returning `?` to `ATWS`), and broadened `restoreProtocolSelection()` `ATDPN` fallback to accept auto-prefixed codes (`A6` matching `ISO_15765_4_CAN_11BIT_500K`).
+- **Reconnect-persisted rejection & lifecycle cleanup (`AppContainer`, `ConnectionCoordinator`)**:
+  - Persisted `multiPidRejectedTarget` across automatic reconnects for the active adapter target (resetting on manual connect, disconnect, or user re-enable).
+  - Replaced `collectLatest` with sequential `collect`, managed `discoveryJob`, and `activeSession === session` guards so `stopPollingAndReset()` is never cancelled mid-transition.
+  - Added `ConnectionCoordinator.refreshCommandTraces()` before automatic reconnects so `Recent Command Trace` retains failing commands.
+
+### Verified
+- Expanded `LivePollingEngineTest` (+2 new tests, `206` total across `37` suites) covering `multiPidBatchingEnabled == false` default, multi-PID `AdapterError` (`?`, `DATA ERROR`, `BUFFER FULL`, `CAN ERROR`) without `ATWS`/`ATPC`, `onMultiPidRejected` ordering before `onLinkLost` on `TransportFailure` / unresynced `Timeout`, and single-PID `BUS ERROR` / `DATA ERROR` recovery with `ATDPN = A6` and `?` on `ATWS`.
+- Local Gradle verification passed with `37` test suites (`206` JVM unit tests, `0` failures, `0` skipped) and `0` Android Lint errors (`versionCode = 12`, `versionName = "0.2.10"`).
+
 ## [0.2.9] - 2026-12-27 (Universal CAN Multi-PID Fallback & Latch, CAN Framing Broadening, Discovery Link-Loss Guard & Honest Connection Banner)
 
 ### Fixed

@@ -74,7 +74,7 @@ class UserPreferencesStore(private val context: Context) {
                 retentionPolicy = prefs[Keys.RETENTION_POLICY]?.let { DataRetentionPolicy.fromKey(it) }
                     ?: DataRetentionPolicy.MAX_50_SESSIONS,
                 pollingRate = PollingRatePreset.fromKey(prefs[Keys.POLLING_RATE]),
-                multiPidBatchingEnabled = prefs[Keys.MULTI_PID_BATCHING] ?: true,
+                multiPidBatchingEnabled = prefs[Keys.MULTI_PID_BATCHING] ?: false,
                 pinnedLivePids = decodePidSet(prefs[Keys.PINNED_LIVE_PIDS]),
                 language = AppLanguage.fromCode(prefs[Keys.APP_LANGUAGE])
             )

@@ -493,8 +493,8 @@ fun LivePollingSettingsScreen(
                 )
                 Text(
                     text = kiviText(
-                        "Combines compatible Mode 01 PIDs cleanly (auto-fallback if ECU rejects)",
-                        "Menggabungkan PID Mode 01 agar lebih cepat (otomatis terpisah jika ECU menolak)"
+                        "Optional faster CAN polling; off by default for compatibility (auto-fallback if ECU rejects)",
+                        "Opsional untuk polling CAN lebih cepat; mati secara default agar kompatibel di semua mobil/adaptor (otomatis terpisah jika ditolak)"
                     ),
                     style = KiviTypography.caption,
                     color = colors.textSecondary

@@ -3,6 +3,7 @@ package com.kaivylabs.kivitunerobd.diagnostic.obd
 import com.kaivylabs.kivitunerobd.core.model.PollingRatePreset
 import com.kaivylabs.kivitunerobd.core.model.TelemetryValue
 import com.kaivylabs.kivitunerobd.core.model.UnitPreferences
+import com.kaivylabs.kivitunerobd.core.model.UserPreferences
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Initializer
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.Elm327Session
 import com.kaivylabs.kivitunerobd.diagnostic.elm327.ElmInitConfig
@@ -345,9 +346,12 @@ class LivePollingEngineTest {
 
     @Test
     fun can_multi_pid_adapter_error_latches_single_pid_even_after_config_update() = runBlocking {
-        for (errorToken in listOf("?", "DATA ERROR")) {
+        assertFalse("Multi-PID batching must default to false for universal compatibility", UserPreferences().multiPidBatchingEnabled)
+
+        for (errorToken in listOf("?", "DATA ERROR", "BUFFER FULL", "CAN ERROR")) {
             val commands = mutableListOf<String>()
             var linkLostReason: String? = null
+            var rejectedCount = 0
             val mock = object : ObdTransport {
                 private val ch = Channel<ByteArray>(Channel.UNLIMITED)
                 override val transportType = TransportType.SIMULATOR
@@ -363,7 +367,8 @@ class LivePollingEngineTest {
                     commands += cmd
                     val reply = when {
                         cmd == "ATRV" -> "14.2V\r>"
-                        cmd in listOf("ATWS", "ATE0", "ATL0", "ATS1", "ATH1", "ATSP6", "ATCAF1", "ATAL") -> "OK\r>"
+                        cmd == "ATWS" || cmd == "ATPC" -> "?\r>"
+                        cmd in listOf("ATE0", "ATL0", "ATS1", "ATH1", "ATSP6", "ATCAF1", "ATAL") -> "OK\r>"
                         cmd.startsWith("01") && cmd.length > 4 -> "$errorToken\r>"
                         cmd == "010C" -> "7E8 04 41 0C 0B B8\r>"
                         cmd == "010D" -> "7E8 03 41 0D 28\r>"
@@ -382,7 +387,8 @@ class LivePollingEngineTest {
                 store = store,
                 supportsMultiPid = true,
                 atrvIntervalMs = 60_000L,
-                onLinkLost = { linkLostReason = it }
+                onLinkLost = { linkLostReason = it },
+                onMultiPidRejected = { rejectedCount++ }
             ).apply {
                 setScope(PollingScope.LIVE_DATA)
                 updatePollingConfig(PollingRatePreset.BALANCED, enableMultiPid = true)
@@ -404,6 +410,9 @@ class LivePollingEngineTest {
             mock.close()
 
             assertNull("Expected no link loss on $errorToken, got $linkLostReason", linkLostReason)
+            assertFalse("ATWS must never run on rejected multi-PID ($errorToken): $commands", "ATWS" in commands)
+            assertFalse("ATPC must never run on rejected multi-PID ($errorToken): $commands", "ATPC" in commands)
+            assertEquals("Expected onMultiPidRejected once on $errorToken", 1, rejectedCount)
             assertEquals("Expected exactly 1 multi-PID attempt on $errorToken, saw $commands", 1, multiCountBeforeReconfig)
             assertEquals(
                 "Latch must keep single-PID active after updatePollingConfig",
@@ -413,6 +422,123 @@ class LivePollingEngineTest {
             assertEquals(750.0, snap.latestReadings[0x0C]?.value ?: -1.0, 0.01)
             assertEquals(40.0, snap.latestReadings[0x0D]?.value ?: -1.0, 0.01)
             assertEquals(88.0, snap.latestReadings[0x05]?.value ?: -1.0, 0.01)
+        }
+    }
+
+    @Test
+    fun can_multi_pid_transport_failure_and_unresynced_timeout_invoke_on_multi_pid_rejected_before_link_lost() = runBlocking {
+        for (dropMode in listOf("transport_failure", "unresynced_timeout")) {
+            val events = mutableListOf<String>()
+            val mock = object : ObdTransport {
+                private val ch = Channel<ByteArray>(Channel.UNLIMITED)
+                override val transportType = TransportType.SIMULATOR
+                override val capabilities = TransportCapabilities(256, true, "MultiDropMock")
+                override val incomingBytes: ReceiveChannel<ByteArray> = ch
+                override var isOpen = false
+                override val generationId = 1015L
+
+                override suspend fun open() { isOpen = true }
+                override suspend fun close() { isOpen = false; ch.close() }
+                override suspend fun write(bytes: ByteArray) {
+                    val cmd = bytes.toString(Charsets.US_ASCII).trim()
+                    if (cmd == "ATRV") {
+                        ch.trySend("14.1V\r>".toByteArray(Charsets.US_ASCII))
+                    } else if (cmd.startsWith("01") && cmd.length > 4 && dropMode == "transport_failure") {
+                        throw java.io.IOException("RFCOMM dropped on multi-PID")
+                    }
+                    // For unresynced_timeout, send nothing so both command and resync time out.
+                }
+            }
+            mock.open()
+            val store = LiveTelemetryStore(maxSamplesPerPid = 10)
+            store.startSession(setOf(0x0C, 0x0D))
+            val engine = LivePollingEngine(
+                session = Elm327Session(mock, resyncTimeoutMs = 60L),
+                protocol = ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
+                store = store,
+                supportsMultiPid = true,
+                pollTimeoutMs = 80L,
+                atrvIntervalMs = 60_000L,
+                onLinkLost = { events += "linkLost" },
+                onMultiPidRejected = { events += "rejected" }
+            ).apply {
+                setScope(PollingScope.LIVE_DATA)
+                updatePollingConfig(PollingRatePreset.BALANCED, enableMultiPid = true)
+            }
+
+            engine.start(this)
+            for (i in 1..40) {
+                delay(25L)
+                if ("linkLost" in events) break
+            }
+            engine.stop()
+            mock.close()
+
+            assertEquals("Expected rejected before linkLost for $dropMode, got $events", listOf("rejected", "linkLost"), events)
+        }
+    }
+
+    @Test
+    fun single_pid_bus_error_recovery_accepts_auto_prefixed_atdpn_a6_and_clone_without_atws() = runBlocking {
+        for (faultToken in listOf("BUS ERROR", "DATA ERROR")) {
+            var faultedOnce = false
+            var linkLostReason: String? = null
+            val commands = mutableListOf<String>()
+            val mock = object : ObdTransport {
+                private val ch = Channel<ByteArray>(Channel.UNLIMITED)
+                override val transportType = TransportType.SIMULATOR
+                override val capabilities = TransportCapabilities(256, true, "SingleRecoveryMock")
+                override val incomingBytes: ReceiveChannel<ByteArray> = ch
+                override var isOpen = false
+                override val generationId = 1016L
+
+                override suspend fun open() { isOpen = true }
+                override suspend fun close() { isOpen = false; ch.close() }
+                override suspend fun write(bytes: ByteArray) {
+                    val cmd = bytes.toString(Charsets.US_ASCII).trim()
+                    commands += cmd
+                    val reply = when {
+                        cmd == "ATRV" -> "14.1V\r>"
+                        cmd == "ATWS" -> "?\r>"
+                        cmd == "ATPC" -> "?\r>"
+                        cmd == "ATSP6" -> "?\r>"
+                        cmd == "ATDPN" -> "A6\r>"
+                        cmd in listOf("ATE0", "ATL0", "ATS1", "ATH1", "ATCAF1", "ATAL") -> "OK\r>"
+                        cmd == "010C" && !faultedOnce -> {
+                            faultedOnce = true
+                            "$faultToken\r>"
+                        }
+                        cmd == "010C" -> "7E8 04 41 0C 0B B8\r>"
+                        else -> "NO DATA\r>"
+                    }
+                    ch.trySend(reply.toByteArray(Charsets.US_ASCII))
+                }
+            }
+            mock.open()
+            val store = LiveTelemetryStore(maxSamplesPerPid = 10)
+            store.startSession(setOf(0x0C))
+            val engine = LivePollingEngine(
+                session = Elm327Session(mock),
+                protocol = ObdProtocol.ISO_15765_4_CAN_11BIT_500K,
+                store = store,
+                supportsMultiPid = false,
+                atrvIntervalMs = 60_000L,
+                onLinkLost = { linkLostReason = it }
+            ).apply { setScope(PollingScope.LIVE_DATA) }
+
+            engine.start(this)
+            var snap = engine.snapshot.value
+            for (i in 1..40) {
+                delay(25L)
+                snap = engine.snapshot.value
+                if (0x0C in snap.latestReadings) break
+            }
+            engine.stop()
+            mock.close()
+
+            assertNull("Expected single-PID $faultToken recovery to stay connected, got $linkLostReason ($commands)", linkLostReason)
+            assertTrue("Expected ATDPN readback during $faultToken recovery, saw $commands", "ATDPN" in commands)
+            assertEquals(750.0, snap.latestReadings[0x0C]?.value ?: -1.0, 0.01)
         }
     }
 
